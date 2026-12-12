@@ -20,7 +20,7 @@ Works natively with UniFi Network (**PostgreSQL**).
 
 ## Why This Exists
 
-On many 5G networks, 700 MHz (**`n28`**) penetrates walls better than higher-capacity mid-band frequencies, so the U5G-Max often locks onto **`n28`** and stays stuck there — even when faster 5G bands (**`n78`**, **`n1`**) are available. Depending on your location, full 4G/LTE carrier aggregation (combining multiple bands such as **`B1/B3/B7/B8/B20/B32`**) can also deliver significantly more bandwidth than staying stuck on a slower low-band 5G frequency like **`n28`**.
+On many 5G networks, 700 MHz (**`n28`**) penetrates walls better than higher-capacity mid-band frequencies, so the U5G-Max often locks onto **`n28`** and stays stuck there — even when faster 5G bands (e.g. **`n78`**, **`n1`**) are available. Depending on your location, full 4G/LTE carrier aggregation (combining multiple bands) can also deliver significantly more bandwidth than staying stuck on a slower low-band 5G frequency like **`n28`**.
 
 Manual `uiwwand-ctl` changes don't stick because:
 - **No UniFi UI support:** UniFi Network does not expose cellular band locking.
@@ -91,7 +91,7 @@ Or invoke any action directly via CLI:
 | `u5gmax-bandfixer` | **Menu** | Open the interactive dashboard (live serving band, signal quality, DB & cron status). |
 | `u5gmax-bandfixer check` | `1)` | Run `band-fix.sh` immediately to check and enforce configured bands. |
 | `u5gmax-bandfixer status` | `2)` | Query live radio mode and 4G/LTE / 5G SA / 5G NSA compliance, with option to fix immediately. |
-| `u5gmax-bandfixer bands` | `3)` | Launch the **Interactive Band Builder** (toggle `B1/B3/B7/B8/B20/B32`, `n1/n28/n78`, custom `b`/`n`, pure 4G-only, or separate 5G SA/NSA lists). |
+| `u5gmax-bandfixer bands` | `3)` | Launch the **Interactive Band Builder** (toggle `B1/B3/B7/B8/B20/B28/B32`, `n1/n3/n7/n8/n20/n28/n78`, custom `b`/`n`, pure 4G-only, or separate 5G SA/NSA lists). |
 | `u5gmax-bandfixer logs` | `4)` | Show the last 50 lines of `band-fix.log` with live `tail -f` option. |
 | `u5gmax-bandfixer reinstall-key` | `5)` | Refresh UniFi SSH credentials from DB, rescan host key, and reinstall the public key. |
 | `u5gmax-bandfixer diag` | `6)` | Run diagnostics (bands, database, modem model/IP, Device SSH state, `config` mode, SSH test). |

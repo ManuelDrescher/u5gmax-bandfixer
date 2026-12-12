@@ -67,7 +67,7 @@ lib_unregister_tmp() {
 lib_cleanup_tmp() {
     local _f
     for _f in "${_LIB_TMP_FILES[@]}"; do
-        [ -n "$_f" ] && rm -rf -- "$_f" 2>/dev/null || true
+        [ -n "$_f" ] && [ "$_f" != "/" ] && rm -rf -- "$_f" 2>/dev/null || true
     done
     _LIB_TMP_FILES=()
 }
@@ -548,20 +548,21 @@ read_tty() {
 # Allows toggling common LTE & 5G NR bands (or entering extra bands like b42 / n40)
 # and sets CUSTOM_LTE, CUSTOM_NR5G_SA, CUSTOM_NR5G_NSA.
 prompt_band_builder() {
-    local _b1=1 _b3=1 _b7=1 _b8=1 _b20=1 _b32=1
+    local _b1=1 _b3=1 _b7=1 _b8=1 _b20=1 _b28=1 _b32=1
     local _extra_lte=""
-    local _n1=1 _n28=0 _n78=1
+    local _n1=1 _n3=0 _n7=0 _n8=0 _n20=0 _n28=0 _n78=1
     local _extra_nr=""
 
     # Pre-seed from existing selection if available
-    if [ -n "${CUSTOM_LTE:-}" ]; then
-        _b1=0; _b3=0; _b7=0; _b8=0; _b20=0; _b32=0
-        _n1=0; _n28=0; _n78=0
+    local _seed_lte
+    _seed_lte=$(normalize_band_list "${CUSTOM_LTE:-}" 2>/dev/null) || _seed_lte=""
+    if [ -n "$_seed_lte" ]; then
+        _b1=0; _b3=0; _b7=0; _b8=0; _b20=0; _b28=0; _b32=0
+        _n1=0; _n3=0; _n7=0; _n8=0; _n20=0; _n28=0; _n78=0
         local -a _seed_lte_arr=()
         local _tok
-        IFS=',' read -ra _seed_lte_arr <<< "$CUSTOM_LTE"
+        IFS=',' read -ra _seed_lte_arr <<< "$_seed_lte"
         for _tok in "${_seed_lte_arr[@]}"; do
-            _tok=$(printf '%s' "$_tok" | tr -d '[:space:]')
             [ -n "$_tok" ] || continue
             case "$_tok" in
                 1)  _b1=1 ;;
@@ -569,19 +570,30 @@ prompt_band_builder() {
                 7)  _b7=1 ;;
                 8)  _b8=1 ;;
                 20) _b20=1 ;;
+                28) _b28=1 ;;
                 32) _b32=1 ;;
                 *)  _extra_lte="${_extra_lte:+$_extra_lte,}$_tok" ;;
             esac
         done
-        if [ -n "${CUSTOM_NR5G_NSA:-}${CUSTOM_NR5G_SA:-}" ]; then
-            local _seed_nr="${CUSTOM_NR5G_NSA:-$CUSTOM_NR5G_SA}"
+        local _seed_nr_sa _seed_nr_nsa _seed_nr_raw="" _seed_nr=""
+        _seed_nr_sa=$(normalize_band_list "${CUSTOM_NR5G_SA:-}" 2>/dev/null) || _seed_nr_sa=""
+        _seed_nr_nsa=$(normalize_band_list "${CUSTOM_NR5G_NSA:-}" 2>/dev/null) || _seed_nr_nsa=""
+        [ -n "$_seed_nr_sa" ] && _seed_nr_raw="$_seed_nr_sa"
+        [ -n "$_seed_nr_nsa" ] && _seed_nr_raw="${_seed_nr_raw:+$_seed_nr_raw,}$_seed_nr_nsa"
+        if [ -n "$_seed_nr_raw" ]; then
+            _seed_nr=$(normalize_band_list "$_seed_nr_raw" 2>/dev/null) || _seed_nr=""
+        fi
+        if [ -n "$_seed_nr" ]; then
             local -a _seed_nr_arr=()
             IFS=',' read -ra _seed_nr_arr <<< "$_seed_nr"
             for _tok in "${_seed_nr_arr[@]}"; do
-                _tok=$(printf '%s' "$_tok" | tr -d '[:space:]')
                 [ -n "$_tok" ] || continue
                 case "$_tok" in
                     1)  _n1=1 ;;
+                    3)  _n3=1 ;;
+                    7)  _n7=1 ;;
+                    8)  _n8=1 ;;
+                    20) _n20=1 ;;
                     28) _n28=1 ;;
                     78) _n78=1 ;;
                     *)  _extra_nr="${_extra_nr:+$_extra_nr,}$_tok" ;;
@@ -616,6 +628,7 @@ prompt_band_builder() {
         [ "$_b7"  = 1 ] && _s="${_s:+$_s,}7"
         [ "$_b8"  = 1 ] && _s="${_s:+$_s,}8"
         [ "$_b20" = 1 ] && _s="${_s:+$_s,}20"
+        [ "$_b28" = 1 ] && _s="${_s:+$_s,}28"
         [ "$_b32" = 1 ] && _s="${_s:+$_s,}32"
         [ -n "$_extra_lte" ] && _s="${_s:+$_s,}$_extra_lte"
         normalize_band_list "$_s" 2>/dev/null || true
@@ -624,6 +637,10 @@ prompt_band_builder() {
     _build_nr_str() {
         local _s=""
         [ "$_n1"  = 1 ] && _s="${_s:+$_s,}1"
+        [ "$_n3"  = 1 ] && _s="${_s:+$_s,}3"
+        [ "$_n7"  = 1 ] && _s="${_s:+$_s,}7"
+        [ "$_n8"  = 1 ] && _s="${_s:+$_s,}8"
+        [ "$_n20" = 1 ] && _s="${_s:+$_s,}20"
         [ "$_n28" = 1 ] && _s="${_s:+$_s,}28"
         [ "$_n78" = 1 ] && _s="${_s:+$_s,}78"
         [ -n "$_extra_nr" ] && _s="${_s:+$_s,}$_extra_nr"
@@ -639,17 +656,18 @@ prompt_band_builder() {
         while true; do
             local _cur_lte
             _cur_lte=$(_build_lte_str)
-            printf '\n\033[1mStep 1/2: Select LTE Bands\033[0m (toggle 1-6, \033[1mb<num>\033[0m=other band, \033[1ma\033[0m=all, \033[1mn\033[0m=none, or \033[1mEnter\033[0m to confirm):\n' >&2
+            printf '\n\033[1mStep 1/2: Select LTE Bands\033[0m (toggle 1-7, \033[1mb<num>\033[0m=other band, \033[1ma\033[0m=all, \033[1mn\033[0m=none, or \033[1mEnter\033[0m to confirm):\n' >&2
             printf '  [%s] 1) B1   (2100 MHz — Mid-band capacity, legacy 4G-only sites)\n' "$(_mark "$_b1")" >&2
             printf '  [%s] 2) B3   (1800 MHz — Primary mid-band, 20+10 MHz)\n' "$(_mark "$_b3")" >&2
             printf '  [%s] 3) B7   (2600 MHz — High-band capacity)\n' "$(_mark "$_b7")" >&2
             printf '  [%s] 4) B8   (900 MHz  — Low-band coverage & CA)\n' "$(_mark "$_b8")" >&2
             printf '  [%s] 5) B20  (800 MHz  — Low-band coverage & NSA anchor)\n' "$(_mark "$_b20")" >&2
-            printf '  [%s] 6) B32  (1500 MHz — Supplemental Downlink)\n' "$(_mark "$_b32")" >&2
+            printf '  [%s] 6) B28  (700 MHz  — Low-band coverage & indoor penetration)\n' "$(_mark "$_b28")" >&2
+            printf '  [%s] 7) B32  (1500 MHz — Supplemental Downlink)\n' "$(_mark "$_b32")" >&2
             printf '  Active LTE bands: \033[1;36m%s\033[0m\n' "${_cur_lte:-(none selected)}" >&2
 
             local _in=""
-            if ! read_tty _in "  Toggle [1-6 / b<num> / a / n / Enter]: "; then
+            if ! read_tty _in "  Toggle [1-7 / b<num> / a / n / Enter]: "; then
                 printf '\n' >&2
                 return 1
             fi
@@ -665,7 +683,7 @@ prompt_band_builder() {
 
             local -a _items=()
             local _item
-            IFS=' ' read -ra _items <<< "$_in"
+            IFS=$' \t' read -ra _items <<< "$_in"
             for _item in "${_items[@]}"; do
                 [ -n "$_item" ] || continue
                 case "$_item" in
@@ -674,11 +692,12 @@ prompt_band_builder() {
                     3) _b7=$((1 - _b7)) ;;
                     4) _b8=$((1 - _b8)) ;;
                     5) _b20=$((1 - _b20)) ;;
-                    6) _b32=$((1 - _b32)) ;;
+                    6) _b28=$((1 - _b28)) ;;
+                    7) _b32=$((1 - _b32)) ;;
                     a|all)
-                        _b1=1; _b3=1; _b7=1; _b8=1; _b20=1; _b32=1 ;;
+                        _b1=1; _b3=1; _b7=1; _b8=1; _b20=1; _b28=1; _b32=1 ;;
                     n|none)
-                        _b1=0; _b3=0; _b7=0; _b8=0; _b20=0; _b32=0; _extra_lte="" ;;
+                        _b1=0; _b3=0; _b7=0; _b8=0; _b20=0; _b28=0; _b32=0; _extra_lte="" ;;
                     b[0-9]*)
                         local _bn="${_item#b}"
                         if [[ "$_bn" =~ ^[0-9]{1,3}$ ]] && [ "$((10#$_bn))" -ge 1 ] && [ "$((10#$_bn))" -le 255 ]; then
@@ -689,6 +708,7 @@ prompt_band_builder() {
                                 7)  _b7=$((1 - _b7)) ;;
                                 8)  _b8=$((1 - _b8)) ;;
                                 20) _b20=$((1 - _b20)) ;;
+                                28) _b28=$((1 - _b28)) ;;
                                 32) _b32=$((1 - _b32)) ;;
                                 *)  _extra_lte=$(_toggle_extra_band "$_extra_lte" "$_bn") ;;
                             esac
@@ -697,7 +717,7 @@ prompt_band_builder() {
                         fi
                         ;;
                     *)
-                        printf '\033[0;33m  Unknown option: %s (use 1-6, a, n, or b<num>)\033[0m\n' "$_item" >&2
+                        printf '\033[0;33m  Unknown option: %s (use 1-7, a, n, or b<num>)\033[0m\n' "$_item" >&2
                         ;;
                 esac
             done
@@ -707,14 +727,18 @@ prompt_band_builder() {
         while true; do
             local _cur_nr
             _cur_nr=$(_build_nr_str)
-            printf '\n\033[1mStep 2/2: Select 5G NR Bands\033[0m (toggle 1-3, \033[1mn<num>\033[0m=other band, \033[1ma\033[0m=all, \033[1mn\033[0m=none/4G-only, or \033[1mEnter\033[0m to confirm):\n' >&2
+            printf '\n\033[1mStep 2/2: Select 5G NR Bands\033[0m (toggle 1-7, \033[1mn<num>\033[0m=other band, \033[1ma\033[0m=all, \033[1mn\033[0m=none/4G-only, or \033[1mEnter\033[0m to confirm):\n' >&2
             printf '  [%s] 1) n1   (2100 MHz — Mid-band 5G NR)\n' "$(_mark "$_n1")" >&2
-            printf '  [%s] 2) n28  (700 MHz  — Low-band, long range & strong uplink)\n' "$(_mark "$_n28")" >&2
-            printf '  [%s] 3) n78  (3600 MHz — High-band C-Band, fastest if available)\n' "$(_mark "$_n78")" >&2
+            printf '  [%s] 2) n3   (1800 MHz — Mid-band 5G NR / DSS)\n' "$(_mark "$_n3")" >&2
+            printf '  [%s] 3) n7   (2600 MHz — High-band 5G NR capacity)\n' "$(_mark "$_n7")" >&2
+            printf '  [%s] 4) n8   (900 MHz  — Low-band coverage)\n' "$(_mark "$_n8")" >&2
+            printf '  [%s] 5) n20  (800 MHz  — Low-band coverage)\n' "$(_mark "$_n20")" >&2
+            printf '  [%s] 6) n28  (700 MHz  — Low-band, long range & strong uplink)\n' "$(_mark "$_n28")" >&2
+            printf '  [%s] 7) n78  (3600 MHz — High-band C-Band, fastest if available)\n' "$(_mark "$_n78")" >&2
             printf '  Active 5G bands: \033[1;36m%s\033[0m\n' "${_cur_nr:-(none — 4G/LTE-only mode)}" >&2
 
             local _in5=""
-            if ! read_tty _in5 "  Toggle [1-3 / n<num> / a / n / Enter]: "; then
+            if ! read_tty _in5 "  Toggle [1-7 / n<num> / a / n / Enter]: "; then
                 printf '\n' >&2
                 return 1
             fi
@@ -726,23 +750,31 @@ prompt_band_builder() {
 
             local -a _items5=()
             local _item5
-            IFS=' ' read -ra _items5 <<< "$_in5"
+            IFS=$' \t' read -ra _items5 <<< "$_in5"
             for _item5 in "${_items5[@]}"; do
                 [ -n "$_item5" ] || continue
                 case "$_item5" in
                     1) _n1=$((1 - _n1)) ;;
-                    2) _n28=$((1 - _n28)) ;;
-                    3) _n78=$((1 - _n78)) ;;
+                    2) _n3=$((1 - _n3)) ;;
+                    3) _n7=$((1 - _n7)) ;;
+                    4) _n8=$((1 - _n8)) ;;
+                    5) _n20=$((1 - _n20)) ;;
+                    6) _n28=$((1 - _n28)) ;;
+                    7) _n78=$((1 - _n78)) ;;
                     a|all)
-                        _n1=1; _n28=1; _n78=1 ;;
+                        _n1=1; _n3=1; _n7=1; _n8=1; _n20=1; _n28=1; _n78=1 ;;
                     n|none)
-                        _n1=0; _n28=0; _n78=0; _extra_nr="" ;;
+                        _n1=0; _n3=0; _n7=0; _n8=0; _n20=0; _n28=0; _n78=0; _extra_nr="" ;;
                     n[0-9]*)
                         local _nn="${_item5#n}"
                         if [[ "$_nn" =~ ^[0-9]{1,3}$ ]] && [ "$((10#$_nn))" -ge 1 ] && [ "$((10#$_nn))" -le 255 ]; then
                             _nn=$((10#$_nn))
                             case "$_nn" in
                                 1)  _n1=$((1 - _n1)) ;;
+                                3)  _n3=$((1 - _n3)) ;;
+                                7)  _n7=$((1 - _n7)) ;;
+                                8)  _n8=$((1 - _n8)) ;;
+                                20) _n20=$((1 - _n20)) ;;
                                 28) _n28=$((1 - _n28)) ;;
                                 78) _n78=$((1 - _n78)) ;;
                                 *)  _extra_nr=$(_toggle_extra_band "$_extra_nr" "$_nn") ;;
@@ -752,7 +784,7 @@ prompt_band_builder() {
                         fi
                         ;;
                     *)
-                        printf '\033[0;33m  Unknown option: %s (use 1-3, a, n, or n<num>)\033[0m\n' "$_item5" >&2
+                        printf '\033[0;33m  Unknown option: %s (use 1-7, a, n, or n<num>)\033[0m\n' "$_item5" >&2
                         ;;
                 esac
             done
@@ -796,7 +828,7 @@ prompt_band_builder() {
         local _ok_custom=""
         read_tty _ok_custom $'\n  Confirm this band selection? [Y/n]: ' || return 1
         case "${_ok_custom:-Y}" in
-            [Yy]|"") return 0 ;;
+            [Yy]*) return 0 ;;
             *) ;;
         esac
     done
