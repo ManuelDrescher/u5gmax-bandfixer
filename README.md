@@ -27,7 +27,7 @@ Manual `uiwwand-ctl` changes don't stick because:
 - **Silent controller resets:** Provisioning/reconfiguration resets radio preferences back to all bands.
 - **Ephemeral modem storage (`tmpfs`):** Every modem reboot wipes SSH keys, host keys, and manual band settings.
 
-`u5gmax-bandfixer` runs persistently from `/data/u5gmax-bandfixer/` on your UCG/UDM, checks compliance and self-heals SSH keys and band configurations automatically.
+`u5gmax-bandfixer` runs persistently from `/data/u5gmax-bandfixer/` on your UCG/UDM, enforces your allowed band list (so disabling unwanted slower bands forces the modem onto faster ones), checks compliance, and self-heals SSH keys and band configurations automatically.
 
 <details>
 <summary><b>4G/5G DSS Shutdown → 5G migration (in applicable regions)</b></summary>
@@ -97,6 +97,13 @@ Or invoke any action directly via CLI:
 | `u5gmax-bandfixer diag` | `6)` | Run diagnostics (bands, database, modem model/IP, Device SSH state, `config` mode, SSH test). |
 | `u5gmax-bandfixer update` | `7)` | Download verified updates from GitHub and migrate cron schedules automatically. |
 | `u5gmax-bandfixer uninstall` | `8)` | Confirm and completely remove `u5gmax-bandfixer`. |
+
+### How Band Selection Works
+
+The **Interactive Band Builder** works as an **allowlist** — the U5G-Max will only connect to bands that are enabled (`[✓]`).
+
+- **Disable unwanted bands to force faster ones:** If a slower band with a stronger signal (e.g., `n28` or a slow LTE band) stays enabled, the modem will usually keep preferring it. To make the U5G-Max switch to a faster band (such as `n1` or `n78`), you must **explicitly disable (uncheck) the band(s) you do not want** in the Interactive Band Builder.
+- **Manual bands & 4G-only mode:** Toggle any preset band (`1–7`), enter or toggle any additional band manually via `b` / `n`, disable all 5G bands (`n`) for pure 4G/LTE-only mode, or configure separate 5G SA and 5G NSA lists.
 
 > [!TIP]
 > **Choosing the right bands:** Check which bands your local tower actually provides first (e.g. via [CellMapper](https://www.cellmapper.net/)). Some trial and error may be needed — for example, if your tower only provides `n28` and `n1` on 5G (no `n78`), explicitly disabling the unavailable `n78` band via the **Interactive Band Builder** in addition to `n28` can still help the U5G-Max negotiate better carrier aggregation. Note that I am not a senior cellular engineer and have no insight into the modem's internal logic when bands are changed manually.
