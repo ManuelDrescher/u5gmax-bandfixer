@@ -27,7 +27,7 @@ Manual `uiwwand-ctl` changes don't stick because:
 - **Silent controller resets:** Provisioning/reconfiguration resets radio preferences back to all bands.
 - **Ephemeral modem storage (`tmpfs`):** Every modem reboot wipes SSH keys, host keys, and manual band settings.
 
-`u5gmax-bandfixer` runs persistently from `/data/u5gmax-bandfixer/` on your UCG/UDM, enforces your allowed band list (so disabling unwanted slower bands forces the modem onto faster ones), checks compliance, and self-heals SSH keys and band configurations automatically.
+`u5gmax-bandfixer` runs persistently from `/data/u5gmax-bandfixer/` on your UCG/UDM, enforces your allowed band list - so disabling unwanted, slower frequency bands, the modem is forced to use faster frequency bands (provided the signal strength is sufficient) - checks compliance, and self-heals SSH keys and band configurations automatically.
 
 <details>
 <summary><b>4G/5G DSS Shutdown → 5G migration (in applicable regions)</b></summary>
