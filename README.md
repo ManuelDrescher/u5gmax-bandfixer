@@ -20,7 +20,7 @@ Works natively with UniFi Network (**PostgreSQL**).
 
 ## Why This Exists
 
-On many 5G networks, 700 MHz (**`n28`**) penetrates walls better than higher-capacity mid-band frequencies, so the U5G-Max often locks onto **`n28`** and stays stuck there — even when faster 5G bands (e.g. **`n78`**, **`n1`**) are available. Depending on your location, full 4G/LTE carrier aggregation (combining multiple bands) can also deliver significantly more bandwidth than staying stuck on a slower low-band 5G frequency like **`n28`**.
+On many 5G networks, long-range bands (e.g. **`n28`**) penetrates walls better than higher-capacity mid-band frequencies, so the U5G-Max often locks onto long-range bands and stays stuck there — even when faster 5G bands (e.g. **`n78`**, **`n1`**) are available. Depending on your location, full 4G/LTE carrier aggregation (combining multiple bands) can also deliver significantly more bandwidth than staying stuck on a slower low-band 5G frequency.
 
 Manual `uiwwand-ctl` changes don't stick because:
 - **No UniFi UI support:** UniFi Network does not expose cellular band locking.
@@ -34,7 +34,7 @@ Manual `uiwwand-ctl` changes don't stick because:
 
 <br>
 
-If your carrier shuts down 4G/5G DSS on a frequency and migrates it to a dedicated 5G band (e.g., 4G/LTE `B1` → 5G `n1`, as with Deutsche Telekom), that 4G/LTE band is no longer available at migrated sites. If your U5G-Max previously aggregated that 4G/LTE band while stuck on a low-band 5G frequency like `n28`, it could lose an entire frequency band — and because it stays locked on `n28`, it cannot use the migrated 5G band either, resulting in a noticeable drop in bandwidth. Excluding `n28` with this tool lets the modem switch to the migrated 5G band (provided it is received with sufficient signal strength at your location).
+If your carrier shuts down 4G/5G DSS on a frequency and migrates it to a dedicated 5G band (e.g., 4G/LTE `B1` → 5G `n1`, as with Deutsche Telekom), that 4G/LTE band is no longer available at migrated sites. If your U5G-Max previously aggregated that 4G/LTE band while stuck on a low-band 5G frequency like `n28` for example, it could lose an entire frequency band — and because it stays stucked, it cannot use the migrated 5G band either, resulting in a noticeable drop in bandwidth. Excluding this low-band 5G frequency with this tool lets the modem switch to the migrated 5G band (provided it is received with sufficient signal strength at your location).
 
 </details>
 
@@ -43,7 +43,7 @@ If your carrier shuts down 4G/5G DSS on a frequency and migrates it to a dedicat
 ## Installation
 
 ### Requirements
-- **UCG/UDM** with root SSH access (`python3` & `curl` preinstalled; `sshpass` is installed automatically if missing)
+- **UCG/UDM** with root SSH access
 - **UniFi U5G-Max** (`UMBBE*`) adopted in UniFi Network
 - **Device SSH enabled** in UniFi Network: **Settings → Updates → Application "Network" → Device Updates → Device SSH Authentication**
 
