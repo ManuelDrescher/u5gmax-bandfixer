@@ -91,7 +91,7 @@ Or invoke any action directly via CLI:
 | `u5gmax-bandfixer` | **Menu** | Open the interactive dashboard (live serving band, signal quality, DB & cron status). |
 | `u5gmax-bandfixer check` | `1)` | Run `band-fix.sh` immediately to check and enforce configured bands. |
 | `u5gmax-bandfixer status` | `2)` | Query live radio mode and 4G/LTE / 5G SA / 5G NSA compliance, with option to fix immediately. |
-| `u5gmax-bandfixer bands` | `3)` | Launch the **Interactive Band Builder** (toggle preset bands `B1/B3/B7/B8/B20/B28/B32`, `n1/n3/n7/n8/n20/n28/n78`, create custom `B`/`n` bands, pure 4G-only, or separate 5G SA/NSA lists). |
+| `u5gmax-bandfixer bands` | `3)` | Launch the **Interactive Band Builder** (toggle preset bands `B1/B3/B7/B8/B20/B28/B32`, `n1/n3/n7/n8/n20/n28/n78`, create custom `B`/`n` bands, pure 4G/LTE-only, or separate 5G SA/NSA lists). |
 | `u5gmax-bandfixer logs` | `4)` | Show the last 50 lines of `band-fix.log` with live `tail -f` option. |
 | `u5gmax-bandfixer reinstall-key` | `5)` | Refresh UniFi SSH credentials from DB, rescan host key, and reinstall the public key. |
 | `u5gmax-bandfixer diag` | `6)` | Run diagnostics (bands, database, modem model/IP, Device SSH state, `config` mode, SSH test). |
