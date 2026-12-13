@@ -55,7 +55,6 @@ SSH into your UCG/UDM as `root` and run:
 curl -fsSL https://raw.githubusercontent.com/ManuelDrescher/u5gmax-bandfixer/main/install.sh | bash
 ```
 
-All prompts read from `/dev/tty`, so the Interactive Band Builder works cleanly even when piped through `bash`.
 
 <details>
 <summary><b>What <code>install.sh</code> does</b></summary>
