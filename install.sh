@@ -274,6 +274,7 @@ main() {
     mv "$_cp_tmp" "$CLI_DEST"
     chmod 755 "$CLI_DEST"
     lib_unregister_tmp "$_cp_tmp"
+    record_installed_version || true
     ok "Scripts installed to $DATA_DIR and $CLI_DEST"
 
     # --- Install cron job (+ optional /data/on_boot.d hook) ---
@@ -293,8 +294,10 @@ main() {
         die "Initial band fix failed (exit $_bf_rc) — check $LOG_FILE."
     fi
 
+    local _inst_ver=""
+    _inst_ver=$(get_installed_version 2>/dev/null) || _inst_ver=""
     printf '\n'
-    ok "${APP_NAME} installed successfully!"
+    ok "${APP_NAME}${_inst_ver:+ (${_inst_ver})} installed successfully!"
     printf '\n'
     printf '  Database:    %s\n' "$(db_label)"
     printf '  Bands:       %s\n' "$BAND_SUMMARY"

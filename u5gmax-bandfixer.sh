@@ -132,6 +132,20 @@ CELL_VALUES=("—")
 CELL_OK=0
 LIVE_UPDATED_AT="—"
 SIGNAL_TS=0
+UPDATE_AVAILABLE=""
+
+check_update_available() {
+    UPDATE_AVAILABLE=""
+    [ "${REPO_BRANCH:-main}" = "main" ] || return 0
+    local _cur="" _latest=""
+    _cur=$(get_installed_version 2>/dev/null) || _cur=""
+    [ -n "$_cur" ] || return 0
+    _latest=$(fetch_latest_release_version 2 3 2>/dev/null) || _latest=""
+    if [ -n "$_latest" ] && version_is_newer "$_latest" "$_cur"; then
+        UPDATE_AVAILABLE="$_latest"
+    fi
+    return 0
+}
 
 parse_live_modem_status() {
     python3 -c '
@@ -588,8 +602,20 @@ read_tty_key_timeout() {
     return 0
 }
 
+_print_box_center() {
+    local _text="${1:-}" _width=74 _len _left _right
+    _len=${#_text}
+    if [ "$_len" -ge "$_width" ]; then
+        printf '║%s║\n' "${_text:0:_width}"
+        return 0
+    fi
+    _left=$(( (_width - _len) / 2 ))
+    _right=$(( _width - _len - _left ))
+    printf '║%*s%s%*s║\n' "$_left" "" "$_text" "$_right" ""
+}
+
 print_header() {
-    local u5g_ip cron last_run result db_lbl _i
+    local u5g_ip cron last_run result db_lbl _i _ver _title
     ensure_cached_ip
     u5g_ip="$CACHED_U5G_IP"
     [ -n "$u5g_ip" ] || u5g_ip="${R}offline${NC}"
@@ -597,11 +623,21 @@ print_header() {
     last_run=$(get_last_run)
     result=$(get_last_result)
     db_lbl=$(db_label)
+    _ver=$(get_installed_version 2>/dev/null) || _ver=""
+    if [ -n "$_ver" ]; then
+        if [[ "$_ver" =~ ^[Vv][0-9] ]]; then
+            _title="${APP_NAME} ${_ver}"
+        else
+            _title="${APP_NAME} (${_ver})"
+        fi
+    else
+        _title="$APP_NAME"
+    fi
 
     [ -t 1 ] && clear 2>/dev/null || true
     printf '%b' "$C"
     printf '╔══════════════════════════════════════════════════════════════════════════╗\n'
-    printf '║                             u5gmax-bandfixer                             ║\n'
+    _print_box_center "$_title"
     printf '║                    LTE/5G Band Fixer — UniFi U5G-Max                     ║\n'
     printf '╠══════════════════════════════════════════════════════════════════════════╣\n'
     printf '%b' "$NC"
@@ -637,7 +673,11 @@ print_menu() {
     printf '  %b4)%b Show logs\n' "$W" "$NC"
     printf '  %b5)%b Reinstall SSH key on U5G-Max\n' "$W" "$NC"
     printf '  %b6)%b System diagnostics (DB, SSH, permissions)\n' "$W" "$NC"
-    printf '  %b7)%b Update scripts from GitHub\n' "$W" "$NC"
+    if [ -n "$UPDATE_AVAILABLE" ]; then
+        printf '  %b7)%b Update scripts from GitHub  %b[%s available!]%b\n' "$W" "$NC" "$Y" "$UPDATE_AVAILABLE" "$NC"
+    else
+        printf '  %b7)%b Update scripts from GitHub\n' "$W" "$NC"
+    fi
     printf '  %b8)%b Uninstall\n' "$W" "$NC"
     printf '  %b0)%b Exit\n' "$W" "$NC"
     printf '%b' "$C"
@@ -869,8 +909,10 @@ action_diagnostics() {
     printf '\n%b=== System Diagnostics ===%b\n\n' "$Y" "$NC"
     _PG_READY=0
     ensure_db_ready 2>/dev/null || true
-    local _db _ip _model _user _en _cfg_perm
+    local _db _ip _model _user _en _cfg_perm _ver
     _db=$(db_label)
+    _ver=$(get_installed_version 2>/dev/null) || _ver=""
+    printf "  Version:        %s\n" "${_ver:-(unknown)}"
     printf "  Repository:     %s\n" "$REPO_RAW_BASE"
     printf "  Active bands:   %s\n" "${BAND_SUMMARY:-(not configured)}"
     printf "  Database:       %s\n" "$_db"
@@ -938,6 +980,15 @@ action_update() {
         lib_unregister_tmp "$_stage"
 
         printf '  %b✓%b %s\n' "$G" "$NC" "$CLI_DEST"
+        # Record installed release version / branch using newly installed lib.sh
+        local _new_ver=""
+        _new_ver=$(
+            # shellcheck source=/dev/null
+            source "${DATA_DIR}/lib.sh"
+            if record_installed_version >/dev/null 2>&1; then
+                get_installed_version 2>/dev/null || true
+            fi
+        ) || _new_ver=""
         # Load newly installed lib.sh in a subshell so cron migration uses the updated schedule
         if (
             # shellcheck source=/dev/null
@@ -946,7 +997,7 @@ action_update() {
         ); then
             printf '  %b✓%b %s (migrated to every 2 min)\n' "$G" "$NC" "$CRON_FILE"
         fi
-        printf '\n%b✓ All %d scripts updated successfully.%b\n' "$G" "$_ok" "$NC"
+        printf '\n%b✓ All %d scripts updated successfully%s.%b\n' "$G" "$_ok" "${_new_ver:+ ($_new_ver)}" "$NC"
         exit 0
     else
         rm -rf -- "${_stage:?}"
@@ -996,6 +1047,7 @@ fi
 # --- Interactive main loop ---
 INTERACTIVE=1
 CHOICE=""
+check_update_available
 refresh_cached_ip
 refresh_signal_summary
 while true; do

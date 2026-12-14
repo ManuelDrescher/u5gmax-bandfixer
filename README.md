@@ -94,7 +94,7 @@ Or invoke any action directly via CLI:
 | `u5gmax-bandfixer logs` | `4)` | Show the last 50 lines of `band-fix.log` with live `tail -f` option. |
 | `u5gmax-bandfixer reinstall-key` | `5)` | Refresh UniFi SSH credentials from DB, rescan host key, and reinstall the public key. |
 | `u5gmax-bandfixer diag` | `6)` | Run diagnostics (bands, database, modem model/IP, Device SSH state, `config` mode, SSH test). |
-| `u5gmax-bandfixer update` | `7)` | Download verified updates from GitHub and migrate cron schedules automatically. |
+| `u5gmax-bandfixer update` | `7)` | Download verified updates from GitHub and migrate cron schedules automatically (available updates are highlighted directly in the menu). |
 | `u5gmax-bandfixer uninstall` | `8)` | Confirm and completely remove `u5gmax-bandfixer`. |
 
 ### How Band Selection Works
@@ -135,7 +135,7 @@ How quickly bands are re-applied once the hardware is back online. **Please keep
 | **⚠️ UniFi OS firmware upgrade (UCG/UDM)** *(full rootfs upgrade)* | **One-time command** | Full OS upgrades wipe `/etc/cron.d/`, `/usr/local/sbin/`, and `sshpass`, while `/data/` stays intact (see below). |
 
 > [!IMPORTANT]
-> **After a full UniFi OS firmware upgrade** *(not needed for UniFi Network app or U5G-Max firmware updates)*, you must run this command **once** to restore **full functionality** (cron, CLI, and `sshpass`) from `/data/`:
+> **After a full UniFi OS firmware upgrade** *(not needed for UniFi Network app or U5G-Max firmware updates)*, you **must** run this command **once** to restore **full functionality** (cron, CLI, and `sshpass`) from `/data/`:
 > ```bash
 > bash /data/u5gmax-bandfixer/on-boot.sh
 > ```
@@ -153,7 +153,7 @@ How quickly bands are re-applied once the hardware is back online. **Please keep
 - **Verified self-healing:** Re-verifies the target IP against the local UniFi DB before ever sending the controller SSH password via `sshpass` (stored briefly in a `chmod 600` file in RAM under `/run/u5gmax-bandfixer`, never on flash or CLI args).
 - **Strict validation & verified downloads:** IPs, usernames, bands, and ICCIDs are strictly validated; logs strip control characters; remote scripts require `curl -fsSL` and pass `bash -n` before replacing local files.
 - **Read-only local DB access:** Queries PostgreSQL over the local Unix socket (`/run/postgresql`) as the `postgres` user with strict connect/statement timeouts (10 s / 15 s) and `SELECT`-only statements — the UniFi database is never modified.
-- **100% local operation:** Outbound traffic only occurs during remote installation, manual `u5gmax-bandfixer update` (GitHub), or installing missing `sshpass` via `apt-get`.
+- **Local operation:** Background enforcement is 100% local. Outbound traffic only occurs during remote installation, manual `u5gmax-bandfixer update`, a single GitHub `HEAD` release check when opening the interactive menu, or installing missing `sshpass` via `apt-get`.
 
 </details>
 

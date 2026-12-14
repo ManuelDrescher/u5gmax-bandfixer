@@ -25,6 +25,8 @@ LOG_FILE="$DATA_DIR/band-fix.log"
 LAST_IP_FILE="$DATA_DIR/last_ip.txt"
 # shellcheck disable=SC2034
 ICCID_CACHE_FILE="$DATA_DIR/iccid_cache.txt"
+# shellcheck disable=SC2034
+VERSION_FILE="$DATA_DIR/version"
 CRON_FILE="/etc/cron.d/u5gmax-bandfixer"
 # shellcheck disable=SC2034
 CLI_DEST="/usr/local/sbin/u5gmax-bandfixer"
@@ -98,6 +100,104 @@ validate_ssh_user() {
 
 validate_iccid() {
     [[ "${1:-}" =~ ^[0-9]{18,20}$ ]]
+}
+
+validate_version() {
+    local LC_ALL=C
+    [[ "${1:-}" =~ ^[A-Za-z0-9][A-Za-z0-9._/+-]{0,63}$ ]]
+}
+
+# Fetch latest GitHub release tag via HTTP 302 Location header (no API rate limit, 0-byte body).
+fetch_latest_release_version() {
+    command -v curl >/dev/null 2>&1 || return 1
+    local _ct="${1:-5}" _mt="${2:-8}" _hdr _loc _tag
+    [[ "$_ct" =~ ^[1-9][0-9]*$ ]] || _ct=5
+    [[ "$_mt" =~ ^[1-9][0-9]*$ ]] || _mt=8
+    _hdr=$(curl -fsSI --connect-timeout "$_ct" --max-time "$_mt" \
+        "https://github.com/${REPO_OWNER}/${REPO_NAME}/releases/latest" 2>/dev/null) || return 1
+    _loc=$(printf '%s\n' "$_hdr" | tr -d '\r' | awk 'tolower($0) ~ /^location:/ && !found { sub(/^[^:]+:[ \t]*/, ""); sub(/[ \t]+$/, ""); print; found=1 }') || return 1
+    case "$_loc" in
+        */releases/tag/*)
+            _tag="${_loc##*/releases/tag/}"
+            _tag="${_tag%%[?#]*}"
+            ;;
+        *)
+            return 1
+            ;;
+    esac
+    _tag="${_tag//%2[Bb]/+}"
+    _tag="${_tag//%2[Ff]//}"
+    _tag="${_tag#"${APP_NAME}-"}"
+    [ "$REPO_NAME" != "$APP_NAME" ] && _tag="${_tag#"${REPO_NAME}-"}"
+    _tag=$(strip_nonprintable "$_tag")
+    if [[ "$_tag" =~ ^[0-9] ]]; then
+        _tag="v${_tag}"
+    fi
+    validate_version "$_tag" || return 1
+    printf '%s' "$_tag"
+}
+
+# Return 0 if version $1 is strictly newer than $2 (SemVer-aware, pure Bash).
+version_is_newer() {
+    local _a="${1:-}" _b="${2:-}"
+    [ -n "$_a" ] && [ -n "$_b" ] || return 1
+    _a="${_a#[Vv]}"; _b="${_b#[Vv]}"
+    _a="${_a%%+*}";  _b="${_b%%+*}"
+    local _a_pre="" _b_pre="" _a_base="$_a" _b_base="$_b"
+    if [[ "$_a" == *-* ]]; then _a_base="${_a%%-*}"; _a_pre="${_a#*-}"; fi
+    if [[ "$_b" == *-* ]]; then _b_base="${_b%%-*}"; _b_pre="${_b#*-}"; fi
+    local LC_ALL=C
+    [[ "$_a_base" =~ ^[0-9]+(\.[0-9]+)*$ ]] || return 1
+    [[ "$_b_base" =~ ^[0-9]+(\.[0-9]+)*$ ]] || return 1
+    local -a _aa=() _ba=()
+    IFS='.' read -ra _aa <<< "$_a_base"
+    IFS='.' read -ra _ba <<< "$_b_base"
+    local _max="${#_aa[@]}" _i _av _bv
+    [ "${#_ba[@]}" -gt "$_max" ] && _max="${#_ba[@]}"
+    for (( _i = 0; _i < _max; _i++ )); do
+        _av=$((10#${_aa[_i]:-0}))
+        _bv=$((10#${_ba[_i]:-0}))
+        if [ "$_av" -gt "$_bv" ]; then
+            return 0
+        elif [ "$_av" -lt "$_bv" ]; then
+            return 1
+        fi
+    done
+    # Equal numeric core: stable release > prerelease
+    if [ -z "$_a_pre" ] && [ -n "$_b_pre" ]; then
+        return 0
+    elif [ -n "$_a_pre" ] && [ -z "$_b_pre" ]; then
+        return 1
+    elif [ -n "$_a_pre" ] && [ -n "$_b_pre" ]; then
+        [[ "$_a_pre" > "$_b_pre" ]] && return 0
+    fi
+    return 1
+}
+
+record_installed_version() {
+    local _ver=""
+    if [ "${REPO_BRANCH:-main}" != "main" ]; then
+        _ver="${REPO_BRANCH}"
+    else
+        _ver=$(fetch_latest_release_version 2>/dev/null) || _ver=""
+    fi
+    if [ -n "$_ver" ] && validate_version "$_ver"; then
+        config_write_atomic "$VERSION_FILE" <<< "$_ver" || return 1
+        return 0
+    fi
+    rm -f -- "$VERSION_FILE" 2>/dev/null || true
+    return 1
+}
+
+get_installed_version() {
+    local _ver=""
+    if [ -f "$VERSION_FILE" ]; then
+        IFS= read -r -n 128 _ver < "$VERSION_FILE" 2>/dev/null || true
+        _ver="${_ver%$'\r'}"
+    fi
+    if [ -n "$_ver" ] && validate_version "$_ver"; then
+        printf '%s' "$_ver"
+    fi
 }
 
 # Normalize, deduplicate, and sort a comma-separated list of band numbers (e.g. "3, 1, 3" -> "1,3").
@@ -219,21 +319,32 @@ download_verified_script() {
 # --- Atomic, permission-preserving config writers (always chmod 600) ---
 config_write_atomic() {
     local target="$1"
-    ensure_tmp_dir
+    ensure_tmp_dir || return 1
     local tmpf
-    tmpf=$(mktemp "$TMP_DIR/.cfg-XXXXXX")
+    tmpf=$(mktemp "$TMP_DIR/.cfg-XXXXXX") || return 1
     if [ "${BASH_SUBSHELL:-0}" -gt 0 ]; then
-        trap 'rm -f -- "${tmpf:-}" 2>/dev/null || true' EXIT INT TERM
+        _CWA_TMP="$tmpf"
+        trap 'rm -f -- "${_CWA_TMP:-}" 2>/dev/null || true' EXIT
+        trap 'rm -f -- "${_CWA_TMP:-}" 2>/dev/null || true; exit 130' INT
+        trap 'rm -f -- "${_CWA_TMP:-}" 2>/dev/null || true; exit 143' TERM
     else
         lib_register_tmp "$tmpf"
     fi
-    chmod 600 "$tmpf"
-    cat > "$tmpf"
-    chmod 600 "$tmpf"
-    mv "$tmpf" "$target"
-    chmod 600 "$target"
+    if ! chmod 600 "$tmpf" \
+       || ! cat > "$tmpf" \
+       || ! chmod 600 "$tmpf" \
+       || ! mv "$tmpf" "$target" \
+       || ! chmod 600 "$target"; then
+        rm -f -- "$tmpf" 2>/dev/null || true
+        if [ "${BASH_SUBSHELL:-0}" -gt 0 ]; then
+            _CWA_TMP=""
+        else
+            lib_unregister_tmp "$tmpf"
+        fi
+        return 1
+    fi
     if [ "${BASH_SUBSHELL:-0}" -gt 0 ]; then
-        tmpf=""
+        _CWA_TMP=""
     else
         lib_unregister_tmp "$tmpf"
     fi
