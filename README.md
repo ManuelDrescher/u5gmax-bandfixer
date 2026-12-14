@@ -3,13 +3,13 @@
 > Ubiquiti occasionally changes things, and I neither can nor want to have to deal with a multitude of different ways of functioning (such as the transition from MongoDB to PostgreSQL).
 >
 > I actively use `u5gmax-bandfixer` myself, so if any issues arise after an update, I have a strong personal interest in fixing them quickly.
-<p align="center"><img src="assets/menu.png" alt="u5gmax-bandfixer interactive menu" width="400"></p>
+<p align="center"><img src="assets/menu.gif" alt="u5gmax-bandfixer interactive menu" width="400"></p>
 <p align="center">
-  <img src="assets/n28_lock.png" alt="4G/LTE with 5G n28"><br>
+  <img src="assets/n28_lock.png" alt="4G/LTE with 5G n28" width="400"><br>
   <sub><b>4G/LTE with 5G n28 (even though n1 is available, U5G stays stuck on n28)</b></sub>
 </p>
 <p align="center">
-  <img src="assets/n1_lock.png" alt="4G/LTE with 5G n1"><br>
+  <img src="assets/n1_lock.png" alt="4G/LTE with 5G n1" width="400"><br>
   <sub><b>4G/LTE, U5G forced to 5G n1</b></sub>
 </p>
 
@@ -87,7 +87,7 @@ Or invoke any action directly via CLI:
 
 | Command | Menu | Description |
 | :--- | :--- | :--- |
-| `u5gmax-bandfixer` | **Menu** | Open the interactive dashboard (live serving band, signal quality, DB & cron status). |
+| `u5gmax-bandfixer` | **Menu** | Open the interactive dashboard (live serving band, signal quality, active 4G/LTE & 5G NSA/SA serving cell with 10 s auto-refresh, DB & cron status). |
 | `u5gmax-bandfixer check` | `1)` | Run `band-fix.sh` immediately to check and enforce configured bands. |
 | `u5gmax-bandfixer status` | `2)` | Query live radio mode and 4G/LTE / 5G SA / 5G NSA compliance, with option to fix immediately. |
 | `u5gmax-bandfixer bands` | `3)` | Launch the **Interactive Band Builder** (toggle preset bands `B1/B3/B7/B8/B20/B28/B32`, `n1/n3/n7/n8/n20/n28/n78`, create custom `B`/`n` bands, pure 4G/LTE-only, or separate 5G SA/NSA lists). |
@@ -118,6 +118,7 @@ The **Interactive Band Builder** works as an **allowlist** — the U5G-Max will 
 - **3G/WCDMA fallback recovery:** Detects when the modem gets stuck on `WCDMA`, forces the configured radio mode (`5gnr,lte` or `lte`), and polls up to 60 s for reregistration.
 - **Automatic SSH self-healing:** Detects wiped `tmpfs` keys, changed modem IPs, or rotated UniFi SSH credentials, re-verifies the IP against the local UniFi DB, and reinstalls the key automatically.
 - **Cron-safe & lightweight:** Kernel `flock` locks, hard `SIGKILL` timeouts, RAM-backed ephemeral scratch files (`/run/u5gmax-bandfixer`), and 512 KB log rotation.
+- **Live serving cell & 10 s auto-refresh:** The interactive dashboard shows the active serving cell for 4G/LTE (`eNB`/ECI, `PCI`, `TAC`), 5G NSA (LTE anchor + `NR-PCI` & `ARFCN`), and 5G SA (`NCI`, `NR-PCI`, `TAC`, `ARFCN`), refreshing automatically every 10 seconds (or immediately via `r`).
 
 </details>
 
