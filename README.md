@@ -94,7 +94,7 @@ Or invoke any action directly via CLI:
 | `u5gmax-bandfixer logs` | `4)` | Show the last 50 lines of `band-fix.log` with live `tail -f` option. |
 | `u5gmax-bandfixer reinstall-key` | `5)` | Refresh UniFi SSH credentials from DB, rescan host key, and reinstall the public key. |
 | `u5gmax-bandfixer diag` | `6)` | Run diagnostics (bands, database, modem model/IP, Device SSH state, `config` mode, SSH test). |
-| `u5gmax-bandfixer update` | `7)` | Download verified updates from GitHub and migrate cron schedules automatically (available updates are highlighted directly in the menu). |
+| `u5gmax-bandfixer update` | `7)` | Download verified updates (available updates are highlighted directly in the menu). |
 | `u5gmax-bandfixer uninstall` | `8)` | Confirm and completely remove `u5gmax-bandfixer`. |
 
 ### How Band Selection Works
