@@ -16,14 +16,16 @@ if [ ! -f "$DATA_DIR/lib.sh" ]; then
 fi
 # shellcheck source=lib.sh
 source "$DATA_DIR/lib.sh"
-trap 'lib_cleanup_tmp' EXIT INT TERM
+trap 'lib_cleanup_tmp' EXIT
+trap 'exit 130' INT
+trap 'exit 143' TERM
 ensure_run_tmp_dir
 
 BAND_FIX="$DATA_DIR/band-fix.sh"
 INTERACTIVE=0
 
 R='\033[0;31m'; G='\033[0;32m'; Y='\033[1;33m'
-C='\033[0;36m'; W='\033[1;37m'; NC='\033[0m'; BOLD='\033[1m'
+C='\033[0;36m'; W='\033[1;37m'; DIM='\033[2m'; NC='\033[0m'; BOLD='\033[1m'
 
 die()   { printf '%b✗ ERROR: %s%b\n' "$R" "$*" "$NC" >&2; exit 1; }
 pause() { [ "${INTERACTIVE:-0}" -eq 1 ] || return 0; local _p; read_tty _p $'\nPress Enter to continue...' || true; }
@@ -51,6 +53,9 @@ if [ -f "$CONFIG" ]; then
     ensure_db_ready 2>/dev/null || true
 fi
 
+CACHED_U5G_IP=""
+CACHED_IP_TS=0
+
 get_ip() {
     local _ip=""
     _ip=$(db_get_u5g_ip 2>/dev/null) || _ip=""
@@ -58,6 +63,19 @@ get_ip() {
         _ip=$(strip_nonprintable "$(cat "$LAST_IP_FILE" 2>/dev/null || true)")
     fi
     validate_ip "$_ip" && printf '%s' "$_ip" || printf ''
+}
+
+refresh_cached_ip() {
+    CACHED_U5G_IP=$(get_ip)
+    CACHED_IP_TS=$(date +%s)
+}
+
+ensure_cached_ip() {
+    local _now
+    _now=$(date +%s)
+    if [ -z "$CACHED_U5G_IP" ] || [ $(( _now - CACHED_IP_TS )) -ge 60 ]; then
+        refresh_cached_ip
+    fi
 }
 
 get_last_run() {
@@ -73,15 +91,15 @@ get_last_result() {
     local line
     line=$(grep -E "\] (OK:|VERIFIED:|ERROR:|WARNING:)" "$LOG_FILE" | tail -1 || true)
     [ -z "$line" ] && { printf "—"; return; }
-    if printf '%s' "$line" | grep -q "OK:"; then
+    if [[ "$line" == *"OK:"* ]]; then
         printf '%b✓ Compliant%b' "$G" "$NC"
-    elif printf '%s' "$line" | grep -q "VERIFIED:"; then
+    elif [[ "$line" == *"VERIFIED:"* ]]; then
         printf '%b✓ Fixed & verified%b' "$G" "$NC"
-    elif printf '%s' "$line" | grep -q "WARNING: SSH"; then
+    elif [[ "$line" == *"WARNING: SSH"* ]]; then
         printf '%b⚠ Modem offline / SSH error%b' "$Y" "$NC"
-    elif printf '%s' "$line" | grep -q "WCDMA"; then
+    elif [[ "$line" == *"WCDMA"* ]]; then
         printf '%b⚠ WCDMA recovery%b' "$Y" "$NC"
-    elif printf '%s' "$line" | grep -q "ERROR:"; then
+    elif [[ "$line" == *"ERROR:"* ]]; then
         printf '%b✗ Error — see logs%b' "$R" "$NC"
     else
         printf '%b⚠ Warning — see logs%b' "$Y" "$NC"
@@ -105,14 +123,327 @@ cron_status() {
     fi
 }
 
-# --- Live serving band & signal summary ---
+# --- Live serving band, signal & serving cell summary ---
+LIVE_REFRESH_INTERVAL=10
 SIGNAL_SUMMARY="—"
 SIGNAL_OK=0
+CELL_LABELS=("Cell:")
+CELL_VALUES=("—")
+CELL_OK=0
+LIVE_UPDATED_AT="—"
 SIGNAL_TS=0
 
+parse_live_modem_status() {
+    python3 -c '
+import json, re, sys
+
+raw = sys.stdin.read()
+
+def clean(s):
+    return "".join(ch for ch in str(s) if 32 <= ord(ch) <= 126 or ord(ch) in (0x00b7, 0x2014))
+
+def parse_int(val):
+    if val is None or isinstance(val, bool):
+        return None
+    s = str(val).strip().strip("\x27\"")
+    if not s:
+        return None
+    try:
+        n = int(s, 16) if s.lower().startswith("0x") else int(s, 10)
+    except ValueError:
+        return None
+    return n if n >= 0 else None
+
+def split_sections(text):
+    res = {"radio": "", "sys": "", "lte": "", "nr": "", "loc": ""}
+    key_map = {
+        "===U5G_QMI_SYS===": "sys",
+        "===U5G_QMI_LTE===": "lte",
+        "===U5G_QMI_NR===": "nr",
+        "===U5G_QMI_LOC===": "loc",
+    }
+    cur = "radio"
+    buf = []
+    for line in text.splitlines():
+        s = line.strip()
+        if s in key_map:
+            res[cur] = "\n".join(buf)
+            cur = key_map[s]
+            buf = []
+        else:
+            buf.append(line)
+    res[cur] = "\n".join(buf)
+    return res
+
+sec = split_sections(raw)
+
+# 1. Parse uiwwand-ctl get-radio-status JSON
+radio = {}
+rtxt = sec["radio"].strip()
+if rtxt:
+    try:
+        j = json.loads(rtxt)
+        if isinstance(j, dict) and isinstance(j.get("result"), dict):
+            radio = j["result"]
+    except Exception:
+        # Fallback if any stray line precedes JSON
+        m = re.search(r"\{.*\}", rtxt, re.S)
+        if m:
+            try:
+                j = json.loads(m.group(0))
+                if isinstance(j, dict) and isinstance(j.get("result"), dict):
+                    radio = j["result"]
+            except Exception:
+                radio = {}
+
+# Build signal/band summary
+mode = radio.get("mode", "?") if radio else "?"
+is_sa_radio = bool(radio.get("5g-sa-mode")) if radio else False
+nr_bands, lte_bands = [], []
+ca_nr = radio.get("ca-nr") if isinstance(radio.get("ca-nr"), list) else []
+ca_lte = radio.get("ca-lte") if isinstance(radio.get("ca-lte"), list) else []
+for c in ca_nr:
+    if isinstance(c, dict) and "band" in c:
+        b = "n" + str(c["band"])
+        if b not in nr_bands:
+            nr_bands.append(b)
+for c in ca_lte:
+    if isinstance(c, dict) and "band" in c:
+        b = "B" + str(c["band"])
+        if b not in lte_bands:
+            lte_bands.append(b)
+
+pct = radio.get("signal-percent") if radio else None
+desc = ((radio.get("signal") or "") if radio else "").split(" signal")[0]
+mode_lbl = "5G SA" if (is_sa_radio and mode == "5G") else mode
+sig_parts = []
+if nr_bands:
+    sig_parts.append(mode_lbl + " " + "+".join(nr_bands))
+if lte_bands:
+    sig_parts.append("LTE " + "+".join(lte_bands))
+if not sig_parts and mode and mode != "?":
+    sig_parts.append(mode_lbl)
+if not sig_parts and pct is None:
+    signal_line = "unavailable"
+else:
+    pct_str = ""
+    if pct is not None:
+        pct_str = f"{pct}% ({desc})" if desc else f"{pct}%"
+    if sig_parts and pct_str:
+        signal_line = ", ".join(sig_parts) + " · " + pct_str
+    elif sig_parts:
+        signal_line = ", ".join(sig_parts)
+    else:
+        signal_line = pct_str
+
+# 2. Parse qmicli --nas-get-system-info
+lte_status = ""
+lte_eci = None
+lte_tac = None
+sa_status = ""
+sa_nci = None
+sa_tac = None
+
+cur_svc = None
+for line in sec["sys"].splitlines():
+    stripped = line.strip()
+    if stripped == "LTE service:":
+        cur_svc = "lte"
+        continue
+    elif stripped == "5G SA service:":
+        cur_svc = "sa"
+        continue
+    elif stripped.endswith(":") and not line.startswith("\t\t") and not line.startswith("        "):
+        cur_svc = None
+        continue
+    if cur_svc == "lte":
+        m = re.match(r"Status:\s*\x27([^\x27]+)\x27", stripped)
+        if m:
+            lte_status = m.group(1).lower()
+        m = re.match(r"Cell ID:\s*\x27([^\x27]+)\x27", stripped)
+        if m:
+            lte_eci = parse_int(m.group(1))
+        m = re.match(r"Tracking Area Code:\s*\x27([^\x27]+)\x27", stripped)
+        if m:
+            lte_tac = parse_int(m.group(1))
+    elif cur_svc == "sa":
+        m = re.match(r"Status:\s*\x27([^\x27]+)\x27", stripped)
+        if m:
+            sa_status = m.group(1).lower()
+        m = re.match(r"Cell ID:\s*\x27([^\x27]+)\x27", stripped)
+        if m:
+            sa_nci = parse_int(m.group(1))
+        m = re.match(r"Tracking Area Code:\s*\x27([^\x27]+)\x27", stripped)
+        if m:
+            sa_tac = parse_int(m.group(1))
+
+# 3. Parse qmicli --nas-swi-get-lte-ca-cell-info
+lte_pci = None
+lte_earfcn = None
+lte_band = None
+for line in sec["lte"].splitlines():
+    stripped = line.strip()
+    if stripped.startswith("PCell:"):
+        m = re.search(r"\bpci=(\d+)", stripped)
+        if m:
+            lte_pci = parse_int(m.group(1))
+        m = re.search(r"\bdl_earfcn=(\d+)", stripped)
+        if m:
+            lte_earfcn = parse_int(m.group(1))
+        m = re.search(r"\bband=(\d+)", stripped)
+        if m:
+            lte_band = parse_int(m.group(1))
+        break
+
+# 4. Parse qmicli --nas-swi-get-nr5g-cell-info
+nr_serving_cnt = None
+nr_pci = None
+nr_band = None
+nr_arfcn = None
+for line in sec["nr"].splitlines():
+    stripped = line.strip()
+    m = re.match(r"Serving cells:\s*(\d+)", stripped)
+    if m:
+        nr_serving_cnt = parse_int(m.group(1))
+        continue
+    if stripped.startswith("[0]"):
+        if nr_serving_cnt is None or nr_serving_cnt > 0:
+            m = re.search(r"\bcell_id=(\d+)", stripped)
+            if m:
+                nr_pci = parse_int(m.group(1))
+            m = re.search(r"\bband_num=(\d+)", stripped)
+            if m:
+                nr_band = parse_int(m.group(1))
+            m = re.search(r"\bdl_arfcn=(\d+)", stripped)
+            if m:
+                nr_arfcn = parse_int(m.group(1))
+        break
+
+# 5. Parse qmicli --nas-get-cell-location-info (fallbacks for LTE ECI, TAC, PCI & 5G ARFCN)
+in_intra_lte = False
+for line in sec["loc"].splitlines():
+    stripped = line.strip()
+    if not stripped:
+        continue
+    if stripped.rstrip(":") == "Intrafrequency LTE Info":
+        in_intra_lte = True
+        continue
+    elif not line.startswith(("\t\t", "        ")) and not stripped.startswith("[") and ": \x27" not in stripped:
+        in_intra_lte = False
+    if in_intra_lte:
+        if lte_eci is None:
+            m = re.match(r"Global Cell ID:\s*\x27([^\x27]+)\x27", stripped)
+            if m:
+                lte_eci = parse_int(m.group(1))
+        if lte_tac is None:
+            m = re.match(r"Tracking Area Code:\s*\x27([^\x27]+)\x27", stripped)
+            if m:
+                lte_tac = parse_int(m.group(1))
+        if lte_pci is None:
+            m = re.match(r"Serving Cell ID:\s*\x27([^\x27]+)\x27", stripped)
+            if m:
+                lte_pci = parse_int(m.group(1))
+    if nr_arfcn is None:
+        m = re.match(r"5GNR ARFCN:\s*\x27([^\x27]+)\x27", stripped)
+        if m:
+            nr_arfcn = parse_int(m.group(1))
+
+# 6. Fallbacks from uiwwand-ctl get-radio-status
+radio_cid = parse_int(radio.get("cell-id")) if radio else None
+radio_pci = parse_int(radio.get("pci")) if radio else None
+if ca_nr and isinstance(ca_nr[0], dict):
+    if nr_band is None:
+        nr_band = parse_int(ca_nr[0].get("band"))
+    if nr_arfcn is None:
+        nr_arfcn = parse_int(ca_nr[0].get("dl-arfcn"))
+
+is_5g_sa = is_sa_radio or (sa_status == "available" and lte_status != "available")
+has_nr_active = (nr_pci is not None) or (nr_band is not None) or bool(ca_nr)
+
+cell_rows = []
+
+if is_5g_sa:
+    nci = sa_nci if sa_nci is not None else radio_cid
+    pci = nr_pci if nr_pci is not None else radio_pci
+    parts = []
+    if nci is not None:
+        parts.append("NCI " + str(nci))
+    if pci is not None:
+        parts.append("NR-PCI " + str(pci))
+    if sa_tac is not None:
+        parts.append("TAC " + str(sa_tac))
+    if nr_band is not None:
+        parts.append("n" + str(nr_band))
+    if nr_arfcn is not None:
+        parts.append("ARFCN " + str(nr_arfcn))
+    if parts:
+        cell_rows.append(("Cell (5G SA):", " · ".join(parts)))
+else:
+    # LTE serving cell (4G-only or 5G NSA anchor)
+    eci = lte_eci if lte_eci is not None else (radio_cid if (lte_status == "available" or bool(ca_lte) or mode in ("LTE", "4G", "5G")) else None)
+    lpci = lte_pci
+    if lpci is None and not has_nr_active and radio_pci is not None and radio_pci <= 503:
+        lpci = radio_pci
+    lte_parts = []
+    if eci is not None:
+        enb = eci >> 8
+        sec_id = eci & 0xFF
+        lte_parts.append(f"eNB {enb}-{sec_id}")
+    if lpci is not None:
+        lte_parts.append(f"PCI {lpci}")
+    if lte_tac is not None:
+        lte_parts.append(f"TAC {lte_tac}")
+    if lte_parts:
+        val = " · ".join(lte_parts)
+        if eci is not None:
+            val += f" (ECI {eci})"
+        cell_rows.append(("Cell (LTE):", val))
+
+    # 5G NSA leg (if active)
+    if has_nr_active:
+        npci = nr_pci
+        if npci is None and radio_pci is not None and (lpci is None or radio_pci != lpci):
+            npci = radio_pci
+        nr_parts = []
+        if npci is not None:
+            nr_parts.append(f"NR-PCI {npci}")
+        if nr_band is not None:
+            nr_parts.append(f"n{nr_band}")
+        if nr_arfcn is not None:
+            nr_parts.append(f"ARFCN {nr_arfcn}")
+        if nr_parts:
+            cell_rows.append(("Cell (5G):", " · ".join(nr_parts) + " (NSA)"))
+
+if not cell_rows:
+    # Generic fallback (e.g. WCDMA / unknown RAT)
+    fb_parts = []
+    if radio_cid is not None:
+        fb_parts.append(f"Cell ID {radio_cid}")
+    if radio_pci is not None:
+        fb_parts.append(f"PCI {radio_pci}")
+    if fb_parts:
+        cell_rows.append(("Cell:", " · ".join(fb_parts)))
+    else:
+        cell_rows.append(("Cell:", "unavailable"))
+
+print("SIGNAL\t" + clean(signal_line))
+for lbl, val in cell_rows:
+    print("CELL\t" + clean(lbl) + "\t" + clean(val))
+' 2>/dev/null
+}
+
+_mark_live_updated() {
+    SIGNAL_TS=$(date +%s)
+    LIVE_UPDATED_AT=$(date '+%H:%M:%S')
+}
+
 refresh_signal_summary() {
-    local ip raw _u=""
-    SIGNAL_TS=$(date +%s); SIGNAL_OK=0
+    local ip raw _u="" _parsed="" _kind _a _b
+    SIGNAL_OK=0
+    CELL_OK=0
+    CELL_LABELS=("Cell:")
+    CELL_VALUES=("unavailable")
+
     if [ -f "$CONFIG" ]; then
         _u=$(
             # shellcheck source=/dev/null
@@ -121,92 +452,158 @@ refresh_signal_summary() {
         )
         if validate_ssh_user "$_u"; then
             SSH_USER="$_u"
+        else
+            SSH_USER=""
         fi
     fi
-    ip=$(get_ip)
+    ensure_cached_ip
+    ip="$CACHED_U5G_IP"
     if [ -z "$ip" ]; then
         SIGNAL_SUMMARY="${R}modem offline${NC}"
+        CELL_VALUES=("${R}modem offline${NC}")
+        _mark_live_updated
         return 0
     fi
-    if [ -z "${SSH_USER:-}" ] || [ ! -f "$SSH_KEY" ] || [ ! -f "$KNOWN_HOSTS" ]; then
+    if ! validate_ssh_user "${SSH_USER:-}" || [ ! -f "$SSH_KEY" ] || [ ! -f "$KNOWN_HOSTS" ]; then
         SIGNAL_SUMMARY="${Y}unavailable${NC}"
+        CELL_VALUES=("${Y}unavailable${NC}")
+        _mark_live_updated
         return 0
     fi
     ensure_run_tmp_dir
-    local _sout _serr
+    local _sout _serr _ssh_rc=0
     _sout=$(mktemp "$RUN_TMP_DIR/.sig-out-XXXXXX")
     _serr=$(mktemp "$RUN_TMP_DIR/.sig-err-XXXXXX")
     lib_register_tmp "$_sout" "$_serr"
     _ssh_bg "$_sout" "$_serr" \
         -i "$SSH_KEY" -o IdentitiesOnly=yes -o BatchMode=yes -o ConnectTimeout=5 \
+        -o ServerAliveInterval=5 -o ServerAliveCountMax=2 \
         -o StrictHostKeyChecking=yes -o "UserKnownHostsFile=$KNOWN_HOSTS" \
-        "${SSH_USER}@${ip}" uiwwand-ctl <<< '{"method":"get-radio-status"}' || true
+        "${SSH_USER}@${ip}" sh -s <<'REMOTE_EOF' || _ssh_rc=$?
+printf '{"method":"get-radio-status"}\n' | uiwwand-ctl 2>/dev/null || true
+QDEV=""
+for _d in /dev/wwan0qmi0 /dev/cdc-wdm0; do
+    [ -e "$_d" ] && { QDEV="$_d"; break; }
+done
+if [ -n "$QDEV" ] && command -v qmicli >/dev/null 2>&1; then
+    printf '\n===U5G_QMI_SYS===\n'
+    qmicli -p -d "$QDEV" --nas-get-system-info 2>/dev/null || true
+    printf '\n===U5G_QMI_LTE===\n'
+    qmicli -p -d "$QDEV" --nas-swi-get-lte-ca-cell-info 2>/dev/null || true
+    printf '\n===U5G_QMI_NR===\n'
+    qmicli -p -d "$QDEV" --nas-swi-get-nr5g-cell-info 2>/dev/null || true
+    printf '\n===U5G_QMI_LOC===\n'
+    qmicli -p -d "$QDEV" --nas-get-cell-location-info 2>/dev/null || true
+fi
+REMOTE_EOF
     raw=$(cat "$_sout" 2>/dev/null || true)
     rm -f "$_sout" "$_serr"
     lib_unregister_tmp "$_sout" "$_serr"
-    if [ -z "$raw" ]; then
+    if [ "$_ssh_rc" -ne 0 ] || [ -z "$raw" ]; then
+        CACHED_U5G_IP=""
         SIGNAL_SUMMARY="${Y}unavailable${NC}"
+        CELL_VALUES=("${Y}unavailable${NC}")
+        _mark_live_updated
         return 0
     fi
-    SIGNAL_SUMMARY=$(printf '%s' "$raw" | python3 -c '
-import json, sys
-try:
-    d = json.load(sys.stdin)["result"]
-    mode = d.get("mode", "?")
-    nr, lte = [], []
-    for c in d.get("ca-nr") or []:
-        if isinstance(c, dict) and "band" in c:
-            b = "n" + str(c["band"])
-            if b not in nr: nr.append(b)
-    for c in d.get("ca-lte") or []:
-        if isinstance(c, dict) and "band" in c:
-            b = "B" + str(c["band"])
-            if b not in lte: lte.append(b)
-except Exception:
-    print("unavailable")
-    sys.exit()
-pct = d.get("signal-percent")
-desc = (d.get("signal", "") or "").split(" signal")[0]
-parts = []
-if nr: parts.append(mode + " " + "+".join(nr))
-if lte: parts.append("LTE " + "+".join(lte))
-if not parts and mode != "?": parts.append(mode)
-if not parts and pct is None:
-    print("unavailable")
-else:
-    suffix = " · " + str(pct) + "% (" + desc + ")" if pct is not None else ""
-    print(", ".join(parts) + suffix)
-' 2>/dev/null) || SIGNAL_SUMMARY=""
-    if [ -z "$SIGNAL_SUMMARY" ]; then
+    _parsed=$(printf '%s' "$raw" | parse_live_modem_status) || _parsed=""
+    if [ -z "$_parsed" ]; then
         SIGNAL_SUMMARY="${Y}unavailable${NC}"
+        CELL_VALUES=("${Y}unavailable${NC}")
+        _mark_live_updated
+        return 0
     fi
-    case "$SIGNAL_SUMMARY" in *unavailable*|*offline*) ;; *) SIGNAL_OK=1 ;; esac
+
+    SIGNAL_SUMMARY=""
+    CELL_LABELS=()
+    CELL_VALUES=()
+    while IFS=$'\t' read -r _kind _a _b; do
+        case "$_kind" in
+            SIGNAL)
+                SIGNAL_SUMMARY="$_a"
+                ;;
+            CELL)
+                CELL_LABELS+=("$_a")
+                CELL_VALUES+=("$_b")
+                ;;
+        esac
+    done <<< "$_parsed"
+
+    if [ -z "$SIGNAL_SUMMARY" ] || [ "$SIGNAL_SUMMARY" = "unavailable" ]; then
+        SIGNAL_SUMMARY="${Y}unavailable${NC}"
+    else
+        SIGNAL_OK=1
+    fi
+    if [ "${#CELL_LABELS[@]}" -eq 0 ]; then
+        CELL_LABELS=("Cell:")
+        CELL_VALUES=("${Y}unavailable${NC}")
+    elif [ "${#CELL_VALUES[@]}" -eq 1 ] && [ "${CELL_VALUES[0]}" = "unavailable" ]; then
+        CELL_VALUES=("${Y}unavailable${NC}")
+    else
+        CELL_OK=1
+    fi
+    _mark_live_updated
     return 0
 }
 
 maybe_refresh_signal() {
-    [ "$SIGNAL_OK" = 1 ] && return 0
-    if [ $(( $(date +%s) - SIGNAL_TS )) -ge 30 ]; then
+    local _now
+    _now=$(date +%s)
+    if [ $(( _now - SIGNAL_TS )) -ge "$LIVE_REFRESH_INTERVAL" ]; then
         refresh_signal_summary
     fi
     return 0
 }
 
+# Read a single menu keypress with timeout (0=key read, 1=EOF/error, 2=timeout, 3=ignored escape)
+read_tty_key_timeout() {
+    local _var="$1" _timeout="$2" _prompt="${3:-}"
+    local _rc=0 _ch="" _junk=""
+    if [ -n "$_prompt" ]; then
+        printf '%s' "$_prompt" >&2
+    fi
+    if ( : < /dev/tty ) 2>/dev/null; then
+        IFS= read -r -s -n 1 -t "$_timeout" _ch < /dev/tty || _rc=$?
+    else
+        IFS= read -r -s -n 1 -t "$_timeout" _ch || _rc=$?
+    fi
+    if [ "$_rc" -gt 128 ]; then
+        printf -v "$_var" ''
+        return 2
+    fi
+    if [ "$_rc" -ne 0 ]; then
+        printf -v "$_var" ''
+        return 1
+    fi
+    if [ "$_ch" = $'\x1b' ]; then
+        if ( : < /dev/tty ) 2>/dev/null; then
+            while IFS= read -r -s -n 1 -t 0.05 _junk; do :; done < /dev/tty
+        else
+            while IFS= read -r -s -n 1 -t 0.05 _junk; do :; done
+        fi
+        printf -v "$_var" ''
+        return 3
+    fi
+    printf -v "$_var" '%s' "$_ch"
+    return 0
+}
+
 print_header() {
-    local u5g_ip cron last_run result db_lbl
-    u5g_ip=$(get_ip)
+    local u5g_ip cron last_run result db_lbl _i
+    ensure_cached_ip
+    u5g_ip="$CACHED_U5G_IP"
     [ -n "$u5g_ip" ] || u5g_ip="${R}offline${NC}"
     cron=$(cron_status)
     last_run=$(get_last_run)
     result=$(get_last_result)
     db_lbl=$(db_label)
 
-    clear
+    [ -t 1 ] && clear 2>/dev/null || true
     printf '%b' "$C"
-    printf '╔════════════════════════════════════════════════════╗\n'
-    printf '║                  u5gmax-bandfixer                  ║\n'
-    printf '║          LTE/5G Band Fixer — UniFi U5G-Max         ║\n'
-    printf '╠════════════════════════════════════════════════════╣\n'
+    printf '╔══════════════════════════════════════════════════════════════════════════╗\n'
+    printf '║                             u5gmax-bandfixer                             ║\n'
+    printf '║                    LTE/5G Band Fixer — UniFi U5G-Max                     ║\n'
+    printf '╠══════════════════════════════════════════════════════════════════════════╣\n'
     printf '%b' "$NC"
     printf '  %bBands:%b        %s\n' "$W" "$NC" "${BAND_SUMMARY:-(not configured)}"
     printf '  %bDatabase:%b     %s\n' "$W" "$NC" "$db_lbl"
@@ -219,8 +616,17 @@ print_header() {
     else
         printf '  %bSignal/Band:%b  %b\n' "$W" "$NC" "$SIGNAL_SUMMARY"
     fi
+    for _i in "${!CELL_LABELS[@]}"; do
+        if [ "$CELL_OK" -eq 1 ]; then
+            printf '  %b%-14s%b%b%s%b\n' "$W" "${CELL_LABELS[$_i]}" "$NC" "$C" "${CELL_VALUES[$_i]}" "$NC"
+        else
+            printf '  %b%-14s%b%b\n' "$W" "${CELL_LABELS[$_i]}" "$NC" "${CELL_VALUES[$_i]}"
+        fi
+    done
+    printf '  %bUpdated:%b      %b%s (auto every %ss · press r to refresh)%b\n' \
+        "$W" "$NC" "$DIM" "$LIVE_UPDATED_AT" "$LIVE_REFRESH_INTERVAL" "$NC"
     printf '%b' "$C"
-    printf '╠════════════════════════════════════════════════════╣\n'
+    printf '╠══════════════════════════════════════════════════════════════════════════╣\n'
     printf '%b' "$NC"
 }
 
@@ -235,7 +641,7 @@ print_menu() {
     printf '  %b8)%b Uninstall\n' "$W" "$NC"
     printf '  %b0)%b Exit\n' "$W" "$NC"
     printf '%b' "$C"
-    printf '╚════════════════════════════════════════════════════╝\n'
+    printf '╚══════════════════════════════════════════════════════════════════════════╝\n'
     printf '%b' "$NC"
 }
 
@@ -408,10 +814,12 @@ action_show_logs() {
         read_tty _follow "Follow log live? [y/N]: " || return
         if [[ "$_follow" =~ ^[Yy]$ ]]; then
             printf '%bPress Ctrl+C to stop.%b\n\n' "$Y" "$NC"
+            trap ':' INT
             (
-                trap 'exit 0' INT
+                trap - INT
                 tail -f "$LOG_FILE"
             ) || true
+            trap 'exit 130' INT
         fi
     else
         printf "(no log file yet)\n"
@@ -477,7 +885,7 @@ action_diagnostics() {
         _cfg_perm=$(stat -c '%a' "$CONFIG" 2>/dev/null || echo "?")
         printf "  Config mode:    %s (expected: 600)\n" "$_cfg_perm"
     fi
-    if validate_ip "$_ip" && [ -f "$SSH_KEY" ] && [ -f "$KNOWN_HOSTS" ] && [ -n "${SSH_USER:-}" ]; then
+    if validate_ip "$_ip" && [ -f "$SSH_KEY" ] && [ -f "$KNOWN_HOSTS" ] && validate_ssh_user "${SSH_USER:-}"; then
         if ssh -i "$SSH_KEY" -o IdentitiesOnly=yes -o BatchMode=yes -o ConnectTimeout=5 -o ServerAliveInterval=5 -o ServerAliveCountMax=3 -o StrictHostKeyChecking=yes \
                -o "UserKnownHostsFile=$KNOWN_HOSTS" "${SSH_USER}@${_ip}" "exit 0" < /dev/null 2>/dev/null; then
             printf '  SSH test:       %b✓ OK%b\n' "$G" "$NC"
@@ -588,26 +996,42 @@ fi
 # --- Interactive main loop ---
 INTERACTIVE=1
 CHOICE=""
+refresh_cached_ip
 refresh_signal_summary
 while true; do
     maybe_refresh_signal
     print_header
     print_menu
-    if ! read_tty CHOICE $'\n  Choose: '; then
+    _key_rc=0
+    read_tty_key_timeout CHOICE "$LIVE_REFRESH_INTERVAL" $'\n  Choose [0-8, r]: ' || _key_rc=$?
+    if [ "$_key_rc" -eq 1 ]; then
         printf '\n'
         exit 0
     fi
+    if [ "$_key_rc" -eq 2 ]; then
+        refresh_signal_summary
+        continue
+    fi
+    if [ "$_key_rc" -eq 3 ]; then
+        continue
+    fi
+    printf '%s\n' "$CHOICE"
 
     case "$CHOICE" in
-        1) action_force_check; refresh_signal_summary ;;
-        2) action_band_status ;;
+        ""|r|R)
+            printf '  %bRefreshing...%b\n' "$DIM" "$NC"
+            refresh_cached_ip
+            refresh_signal_summary
+            ;;
+        1) action_force_check; refresh_cached_ip; refresh_signal_summary ;;
+        2) action_band_status; refresh_signal_summary ;;
         3) action_configure_bands; refresh_signal_summary ;;
-        4) action_show_logs ;;
-        5) action_reinstall_key; refresh_signal_summary ;;
-        6) action_diagnostics ;;
-        7) action_update ;;
+        4) action_show_logs; refresh_signal_summary ;;
+        5) action_reinstall_key; refresh_cached_ip; refresh_signal_summary ;;
+        6) action_diagnostics; refresh_cached_ip; refresh_signal_summary ;;
+        7) action_update; refresh_signal_summary ;;
         8) action_uninstall ;;
-        0) clear; exit 0 ;;
+        0) [ -t 1 ] && clear 2>/dev/null || true; exit 0 ;;
         *) printf '\n%bInvalid choice.%b\n' "$R" "$NC"; sleep 1 ;;
     esac
 done
