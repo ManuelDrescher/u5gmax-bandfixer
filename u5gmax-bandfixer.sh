@@ -828,19 +828,24 @@ _write_bands_to_config() {
 action_configure_bands() {
     load_config --allow-unconfigured
     printf '\n  Current: %b%s%b\n' "$W" "${BAND_SUMMARY:-(not configured)}" "$NC"
-    prompt_band_builder || return
+    prompt_band_builder || { [ "${INTERACTIVE:-0}" -eq 1 ] && return 0 || return 1; }
 
     _write_bands_to_config
 
+    local _fmt_lte _fmt_sa _fmt_nsa
+    _fmt_lte=$(format_band_list "$LTE_REQUIRED" "B")
+    _fmt_sa=$(format_band_list "$NR5G_SA_REQUIRED" "n")
+    _fmt_nsa=$(format_band_list "$NR5G_NSA_REQUIRED" "n")
+
     printf '\n%b✓ Band configuration updated: %s%b\n' "$G" "$BAND_SUMMARY" "$NC"
     printf '  Radio mode:     %b%s%b\n' "$W" "$REQUIRED_MODE" "$NC"
-    printf '  LTE bands:      %b%s%b\n' "$W" "$LTE_REQUIRED" "$NC"
-    printf '  NR5G SA bands:  %b%s%b\n' "$W" "${NR5G_SA_REQUIRED:-(none)}" "$NC"
-    printf '  NR5G NSA bands: %b%s%b\n' "$W" "${NR5G_NSA_REQUIRED:-(none)}" "$NC"
+    printf '  LTE bands:      %b%s%b\n' "$W" "$_fmt_lte" "$NC"
+    printf '  NR5G SA bands:  %b%s%b\n' "$W" "${_fmt_sa:-(none)}" "$NC"
+    printf '  NR5G NSA bands: %b%s%b\n' "$W" "${_fmt_nsa:-(none)}" "$NC"
     local _run=""
-    read_tty _run "  Apply band fix now? [Y/n]: " || return
+    read_tty _run "  Apply band fix now? [Y/n]: " || return 0
     case "${_run:-Y}" in
-        [Yy]|"") action_force_check ;;
+        [Yy]|[Yy][Ee][Ss]|"") action_force_check ;;
         *) ;;
     esac
 }

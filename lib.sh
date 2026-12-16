@@ -610,10 +610,24 @@ db_get_ssh_user()    { db_get_mgmt_field "x_ssh_username"; }
 db_get_ssh_pass()    { db_get_mgmt_field "x_ssh_password"; }
 db_get_ssh_enabled() { db_get_mgmt_field "x_ssh_enabled"; }
 
+# Format a normalized numeric band list with a prefix (e.g. "1,3,20" + "B" -> "B1, B3, B20").
+format_band_list() {
+    local _list="${1:-}" _prefix="${2:-}" _sep="${3:-, }"
+    [ -n "$_list" ] || return 0
+    local -a _arr=()
+    local _tok _out=""
+    IFS=',' read -ra _arr <<< "$_list"
+    for _tok in "${_arr[@]}"; do
+        [ -n "$_tok" ] || continue
+        _out="${_out:+$_out$_sep}${_prefix}${_tok}"
+    done
+    printf '%s' "$_out"
+}
+
 # --- Band configuration resolution (single source of truth) ---
 # shellcheck disable=SC2034
 resolve_band_config() {
-    local _cl _csa _cnsa
+    local _cl _csa _cnsa _fmt_lte _fmt_sa _fmt_nsa
     _cl=$(normalize_band_list "${CUSTOM_LTE:-}" 2>/dev/null) || _cl=""
     _csa=$(normalize_band_list "${CUSTOM_NR5G_SA:-}" 2>/dev/null) || _csa=""
     _cnsa=$(normalize_band_list "${CUSTOM_NR5G_NSA:-}" 2>/dev/null) || _cnsa=""
@@ -628,15 +642,18 @@ resolve_band_config() {
     LTE_REQUIRED="$_cl"
     NR5G_SA_REQUIRED="$_csa"
     NR5G_NSA_REQUIRED="$_cnsa"
+    _fmt_lte=$(format_band_list "$LTE_REQUIRED" "B" ",")
+    _fmt_sa=$(format_band_list "$NR5G_SA_REQUIRED" "n" ",")
+    _fmt_nsa=$(format_band_list "$NR5G_NSA_REQUIRED" "n" ",")
     if [ -z "$NR5G_SA_REQUIRED" ] && [ -z "$NR5G_NSA_REQUIRED" ]; then
         REQUIRED_MODE="lte"
-        BAND_SUMMARY="LTE: ${LTE_REQUIRED} | 5G: off"
+        BAND_SUMMARY="LTE: ${_fmt_lte} | 5G: off"
     else
         REQUIRED_MODE="5gnr,lte"
         if [ "$NR5G_SA_REQUIRED" = "$NR5G_NSA_REQUIRED" ]; then
-            BAND_SUMMARY="LTE: ${LTE_REQUIRED} | 5G: ${NR5G_NSA_REQUIRED}"
+            BAND_SUMMARY="LTE: ${_fmt_lte} | 5G: ${_fmt_nsa}"
         else
-            BAND_SUMMARY="LTE: ${LTE_REQUIRED} | SA: ${NR5G_SA_REQUIRED:-none} | NSA: ${NR5G_NSA_REQUIRED:-none}"
+            BAND_SUMMARY="LTE: ${_fmt_lte} | SA: ${_fmt_sa:-none} | NSA: ${_fmt_nsa:-none}"
         fi
     fi
     return 0
@@ -656,291 +673,653 @@ read_tty() {
 }
 
 # --- Interactive Band Builder ---
-# Allows toggling common LTE & 5G NR bands (or entering extra bands like b42 / n40)
-# and sets CUSTOM_LTE, CUSTOM_NR5G_SA, CUSTOM_NR5G_NSA.
+# Allows toggling common LTE & 5G NR bands, adding/toggling custom bands via '+'
+# or direct B<num>/n<num> input, and optionally splitting 5G SA / 5G NSA lists.
+# Sets CUSTOM_LTE, CUSTOM_NR5G_SA, CUSTOM_NR5G_NSA and resolves band config on confirm.
+# Returns 0 on confirm, 1 on cancel/EOF (leaving existing config vars untouched).
 prompt_band_builder() {
-    local _b1=1 _b3=1 _b7=1 _b8=1 _b20=1 _b28=1 _b32=1
-    local _extra_lte=""
-    local _n1=1 _n3=0 _n7=0 _n8=0 _n20=0 _n28=0 _n78=1
-    local _extra_nr=""
+    local _C='\033[0;36m' _G='\033[0;32m' _Y='\033[1;33m' _R='\033[0;31m'
+    local _W='\033[1;37m' _DIM='\033[2m' _BOLD='\033[1m' _NC='\033[0m'
+
+    local _lte_bands="1,3,7,8,20,28,32"
+    local _sa_bands="1,78"
+    local _nsa_bands="1,78"
+    local _nr_bands="1,78"
+    local _nr_split=0
 
     # Pre-seed from existing selection if available
     local _seed_lte
     _seed_lte=$(normalize_band_list "${CUSTOM_LTE:-}" 2>/dev/null) || _seed_lte=""
     if [ -n "$_seed_lte" ]; then
-        _b1=0; _b3=0; _b7=0; _b8=0; _b20=0; _b28=0; _b32=0
-        _n1=0; _n3=0; _n7=0; _n8=0; _n20=0; _n28=0; _n78=0
-        local -a _seed_lte_arr=()
-        local _tok
-        IFS=',' read -ra _seed_lte_arr <<< "$_seed_lte"
-        for _tok in "${_seed_lte_arr[@]}"; do
-            [ -n "$_tok" ] || continue
-            case "$_tok" in
-                1)  _b1=1 ;;
-                3)  _b3=1 ;;
-                7)  _b7=1 ;;
-                8)  _b8=1 ;;
-                20) _b20=1 ;;
-                28) _b28=1 ;;
-                32) _b32=1 ;;
-                *)  _extra_lte="${_extra_lte:+$_extra_lte,}$_tok" ;;
-            esac
-        done
-        local _seed_nr_sa _seed_nr_nsa _seed_nr_raw="" _seed_nr=""
-        _seed_nr_sa=$(normalize_band_list "${CUSTOM_NR5G_SA:-}" 2>/dev/null) || _seed_nr_sa=""
-        _seed_nr_nsa=$(normalize_band_list "${CUSTOM_NR5G_NSA:-}" 2>/dev/null) || _seed_nr_nsa=""
-        [ -n "$_seed_nr_sa" ] && _seed_nr_raw="$_seed_nr_sa"
-        [ -n "$_seed_nr_nsa" ] && _seed_nr_raw="${_seed_nr_raw:+$_seed_nr_raw,}$_seed_nr_nsa"
-        if [ -n "$_seed_nr_raw" ]; then
-            _seed_nr=$(normalize_band_list "$_seed_nr_raw" 2>/dev/null) || _seed_nr=""
-        fi
-        if [ -n "$_seed_nr" ]; then
-            local -a _seed_nr_arr=()
-            IFS=',' read -ra _seed_nr_arr <<< "$_seed_nr"
-            for _tok in "${_seed_nr_arr[@]}"; do
-                [ -n "$_tok" ] || continue
-                case "$_tok" in
-                    1)  _n1=1 ;;
-                    3)  _n3=1 ;;
-                    7)  _n7=1 ;;
-                    8)  _n8=1 ;;
-                    20) _n20=1 ;;
-                    28) _n28=1 ;;
-                    78) _n78=1 ;;
-                    *)  _extra_nr="${_extra_nr:+$_extra_nr,}$_tok" ;;
-                esac
-            done
+        _lte_bands="$_seed_lte"
+        _sa_bands=$(normalize_band_list "${CUSTOM_NR5G_SA:-}" 2>/dev/null) || _sa_bands=""
+        _nsa_bands=$(normalize_band_list "${CUSTOM_NR5G_NSA:-}" 2>/dev/null) || _nsa_bands=""
+        if [ "$_sa_bands" != "$_nsa_bands" ]; then
+            _nr_split=1
+            local _union_raw=""
+            [ -n "$_sa_bands" ] && _union_raw="$_sa_bands"
+            [ -n "$_nsa_bands" ] && _union_raw="${_union_raw:+$_union_raw,}$_nsa_bands"
+            _nr_bands=$(normalize_band_list "$_union_raw" 2>/dev/null) || _nr_bands=""
+        else
+            _nr_split=0
+            _nr_bands="$_sa_bands"
         fi
     fi
 
-    _toggle_extra_band() {
-        local _list="$1" _val="$2" _res="" _t
+    _bb_box_center() {
+        local _text="${1:-}" _width=74 _len _left _right
+        _len=${#_text}
+        if [ "$_len" -ge "$_width" ]; then
+            printf '║%s║\n' "${_text:0:_width}" >&2
+            return 0
+        fi
+        _left=$(( (_width - _len) / 2 ))
+        _right=$(( _width - _len - _left ))
+        printf '║%*s%s%*s║\n' "$_left" "" "$_text" "$_right" "" >&2
+    }
+
+    _bb_csv_has() {
+        local _csv=",${1:-}," _val="${2:-}"
+        [[ "$_csv" == *",${_val},"* ]]
+    }
+
+    _bb_csv_add() {
+        local _csv="${1:-}" _val="${2:-}"
+        if [ -z "$_csv" ]; then
+            normalize_band_list "$_val" 2>/dev/null || true
+        else
+            normalize_band_list "${_csv},${_val}" 2>/dev/null || true
+        fi
+    }
+
+    _bb_csv_remove() {
+        local _csv="${1:-}" _val="${2:-}" _res="" _t
         local -a _arr=()
-        local _found=0
-        IFS=',' read -ra _arr <<< "$_list"
+        IFS=',' read -ra _arr <<< "$_csv"
         for _t in "${_arr[@]}"; do
             [ -n "$_t" ] || continue
-            if [ "$_t" = "$_val" ]; then
-                _found=1
-            else
-                _res="${_res:+$_res,}$_t"
-            fi
+            [ "$_t" = "$_val" ] && continue
+            _res="${_res:+$_res,}$_t"
         done
-        if [ "$_found" -eq 0 ]; then
-            _res="${_res:+$_res,}$_val"
-        fi
         printf '%s' "$_res"
     }
 
-    _build_lte_str() {
-        local _s=""
-        [ "$_b1"  = 1 ] && _s="${_s:+$_s,}1"
-        [ "$_b3"  = 1 ] && _s="${_s:+$_s,}3"
-        [ "$_b7"  = 1 ] && _s="${_s:+$_s,}7"
-        [ "$_b8"  = 1 ] && _s="${_s:+$_s,}8"
-        [ "$_b20" = 1 ] && _s="${_s:+$_s,}20"
-        [ "$_b28" = 1 ] && _s="${_s:+$_s,}28"
-        [ "$_b32" = 1 ] && _s="${_s:+$_s,}32"
-        [ -n "$_extra_lte" ] && _s="${_s:+$_s,}$_extra_lte"
-        normalize_band_list "$_s" 2>/dev/null || true
+    _bb_csv_toggle() {
+        local _csv="${1:-}" _val="${2:-}"
+        if _bb_csv_has "$_csv" "$_val"; then
+            _bb_csv_remove "$_csv" "$_val"
+        else
+            _bb_csv_add "$_csv" "$_val"
+        fi
     }
 
-    _build_nr_str() {
-        local _s=""
-        [ "$_n1"  = 1 ] && _s="${_s:+$_s,}1"
-        [ "$_n3"  = 1 ] && _s="${_s:+$_s,}3"
-        [ "$_n7"  = 1 ] && _s="${_s:+$_s,}7"
-        [ "$_n8"  = 1 ] && _s="${_s:+$_s,}8"
-        [ "$_n20" = 1 ] && _s="${_s:+$_s,}20"
-        [ "$_n28" = 1 ] && _s="${_s:+$_s,}28"
-        [ "$_n78" = 1 ] && _s="${_s:+$_s,}78"
-        [ -n "$_extra_nr" ] && _s="${_s:+$_s,}$_extra_nr"
-        normalize_band_list "$_s" 2>/dev/null || true
+    _bb_csv_count() {
+        local _csv="${1:-}"
+        [ -n "$_csv" ] || { printf '0'; return 0; }
+        local -a _arr=()
+        IFS=',' read -ra _arr <<< "$_csv"
+        printf '%d' "${#_arr[@]}"
     }
 
-    _mark() { [ "$1" = 1 ] && printf '✓' || printf ' '; }
+    # Interactive band picker for LTE or 5G NR (unified, SA, or NSA).
+    # Args: <kind:lte|nr> <title> <subtitle> <next_label> <back_label> <require_nonempty:0|1> <empty_hint> <cur_csv> <out_var>
+    # Returns: 0=next/confirm, 2=cancel, 3=back
+    _bb_pick_bands() {
+        local _kind="$1" _title="$2" _subtitle="$3" _next_lbl="$4" _back_lbl="$5"
+        local _req_nonempty="$6" _empty_hint="$7" _active="$8" _out_var="$9"
 
-    while true; do
-        printf '\n\033[1m=== Interactive Band Builder ===\033[0m\n' >&2
-
-        # --- Step 1/2: LTE Bands ---
-        while true; do
-            local _cur_lte
-            _cur_lte=$(_build_lte_str)
-            printf '\n\033[1mStep 1/2: Select LTE Bands\033[0m (toggle 1-7, \033[1mb<num>\033[0m=other band, \033[1ma\033[0m=all, \033[1mn\033[0m=none, or \033[1mEnter\033[0m to confirm):\n' >&2
-            printf '  [%s] 1) B1   (2100 MHz — Mid-band capacity, legacy 4G-only sites)\n' "$(_mark "$_b1")" >&2
-            printf '  [%s] 2) B3   (1800 MHz — Primary mid-band, 20+10 MHz)\n' "$(_mark "$_b3")" >&2
-            printf '  [%s] 3) B7   (2600 MHz — High-band capacity)\n' "$(_mark "$_b7")" >&2
-            printf '  [%s] 4) B8   (900 MHz  — Low-band coverage & CA)\n' "$(_mark "$_b8")" >&2
-            printf '  [%s] 5) B20  (800 MHz  — Low-band coverage & NSA anchor)\n' "$(_mark "$_b20")" >&2
-            printf '  [%s] 6) B28  (700 MHz  — Low-band coverage & indoor penetration)\n' "$(_mark "$_b28")" >&2
-            printf '  [%s] 7) B32  (1500 MHz — Supplemental Downlink)\n' "$(_mark "$_b32")" >&2
-            printf '  Active LTE bands: \033[1;36m%s\033[0m\n' "${_cur_lte:-(none selected)}" >&2
-
-            local _in=""
-            if ! read_tty _in "  Toggle [1-7 / b<num> / a / n / Enter]: "; then
-                printf '\n' >&2
-                return 1
+        local _prefix _example _band_label _clear_lbl
+        local -a _preset_nums=() _preset_freqs=() _preset_descs=()
+        if [ "$_kind" = "lte" ]; then
+            _prefix="B"
+            _example="B38"
+            _band_label="LTE"
+            _clear_lbl="Clear"
+            _preset_nums=(1 3 7 8 20 28 32)
+            _preset_freqs=("2100 MHz" "1800 MHz" "2600 MHz" " 900 MHz" " 800 MHz" " 700 MHz" "1500 MHz")
+            _preset_descs=(
+                "Mid-band capacity, legacy 4G-only sites"
+                "Primary mid-band (20+10 MHz)"
+                "High-band capacity"
+                "Low-band coverage & CA"
+                "Low-band coverage & NSA anchor"
+                "Low-band coverage & indoor penetration"
+                "Supplemental Downlink (SDL)"
+            )
+        else
+            _prefix="n"
+            _example="n41"
+            _band_label="5G NR"
+            if [ "$_empty_hint" = "4G/LTE-only mode" ]; then
+                _clear_lbl="Clear (4G-only)"
+            else
+                _clear_lbl="Clear"
             fi
-            _in=$(printf '%s' "$_in" | tr '[:upper:]' '[:lower:]' | tr ',' ' ')
-
-            if [ -z "$(printf '%s' "$_in" | tr -d '[:space:]')" ]; then
-                if [ -z "$_cur_lte" ]; then
-                    printf '\033[0;31m  At least one LTE band must be selected.\033[0m\n' >&2
-                    continue
-                fi
-                break
-            fi
-
-            local -a _items=()
-            local _item
-            IFS=$' \t' read -ra _items <<< "$_in"
-            for _item in "${_items[@]}"; do
-                [ -n "$_item" ] || continue
-                case "$_item" in
-                    1) _b1=$((1 - _b1)) ;;
-                    2) _b3=$((1 - _b3)) ;;
-                    3) _b7=$((1 - _b7)) ;;
-                    4) _b8=$((1 - _b8)) ;;
-                    5) _b20=$((1 - _b20)) ;;
-                    6) _b28=$((1 - _b28)) ;;
-                    7) _b32=$((1 - _b32)) ;;
-                    a|all)
-                        _b1=1; _b3=1; _b7=1; _b8=1; _b20=1; _b28=1; _b32=1 ;;
-                    n|none)
-                        _b1=0; _b3=0; _b7=0; _b8=0; _b20=0; _b28=0; _b32=0; _extra_lte="" ;;
-                    b[0-9]*)
-                        local _bn="${_item#b}"
-                        if [[ "$_bn" =~ ^[0-9]{1,3}$ ]] && [ "$((10#$_bn))" -ge 1 ] && [ "$((10#$_bn))" -le 255 ]; then
-                            _bn=$((10#$_bn))
-                            case "$_bn" in
-                                1)  _b1=$((1 - _b1)) ;;
-                                3)  _b3=$((1 - _b3)) ;;
-                                7)  _b7=$((1 - _b7)) ;;
-                                8)  _b8=$((1 - _b8)) ;;
-                                20) _b20=$((1 - _b20)) ;;
-                                28) _b28=$((1 - _b28)) ;;
-                                32) _b32=$((1 - _b32)) ;;
-                                *)  _extra_lte=$(_toggle_extra_band "$_extra_lte" "$_bn") ;;
-                            esac
-                        else
-                            printf '\033[0;33m  Ignored invalid band: %s\033[0m\n' "$_item" >&2
-                        fi
-                        ;;
-                    *)
-                        printf '\033[0;33m  Unknown option: %s (use 1-7, a, n, or b<num>)\033[0m\n' "$_item" >&2
-                        ;;
-                esac
-            done
-        done
-
-        # --- Step 2/2: 5G NR Bands ---
-        while true; do
-            local _cur_nr
-            _cur_nr=$(_build_nr_str)
-            printf '\n\033[1mStep 2/2: Select 5G NR Bands\033[0m (toggle 1-7, \033[1mn<num>\033[0m=other band, \033[1ma\033[0m=all, \033[1mn\033[0m=none/4G-only, or \033[1mEnter\033[0m to confirm):\n' >&2
-            printf '  [%s] 1) n1   (2100 MHz — Mid-band 5G NR)\n' "$(_mark "$_n1")" >&2
-            printf '  [%s] 2) n3   (1800 MHz — Mid-band 5G NR / DSS)\n' "$(_mark "$_n3")" >&2
-            printf '  [%s] 3) n7   (2600 MHz — High-band 5G NR capacity)\n' "$(_mark "$_n7")" >&2
-            printf '  [%s] 4) n8   (900 MHz  — Low-band coverage)\n' "$(_mark "$_n8")" >&2
-            printf '  [%s] 5) n20  (800 MHz  — Low-band coverage)\n' "$(_mark "$_n20")" >&2
-            printf '  [%s] 6) n28  (700 MHz  — Low-band, long range & strong uplink)\n' "$(_mark "$_n28")" >&2
-            printf '  [%s] 7) n78  (3600 MHz — High-band C-Band, fastest if available)\n' "$(_mark "$_n78")" >&2
-            printf '  Active 5G bands: \033[1;36m%s\033[0m\n' "${_cur_nr:-(none — 4G/LTE-only mode)}" >&2
-
-            local _in5=""
-            if ! read_tty _in5 "  Toggle [1-7 / n<num> / a / n / Enter]: "; then
-                printf '\n' >&2
-                return 1
-            fi
-            _in5=$(printf '%s' "$_in5" | tr '[:upper:]' '[:lower:]' | tr ',' ' ')
-
-            if [ -z "$(printf '%s' "$_in5" | tr -d '[:space:]')" ]; then
-                break
-            fi
-
-            local -a _items5=()
-            local _item5
-            IFS=$' \t' read -ra _items5 <<< "$_in5"
-            for _item5 in "${_items5[@]}"; do
-                [ -n "$_item5" ] || continue
-                case "$_item5" in
-                    1) _n1=$((1 - _n1)) ;;
-                    2) _n3=$((1 - _n3)) ;;
-                    3) _n7=$((1 - _n7)) ;;
-                    4) _n8=$((1 - _n8)) ;;
-                    5) _n20=$((1 - _n20)) ;;
-                    6) _n28=$((1 - _n28)) ;;
-                    7) _n78=$((1 - _n78)) ;;
-                    a|all)
-                        _n1=1; _n3=1; _n7=1; _n8=1; _n20=1; _n28=1; _n78=1 ;;
-                    n|none)
-                        _n1=0; _n3=0; _n7=0; _n8=0; _n20=0; _n28=0; _n78=0; _extra_nr="" ;;
-                    n[0-9]*)
-                        local _nn="${_item5#n}"
-                        if [[ "$_nn" =~ ^[0-9]{1,3}$ ]] && [ "$((10#$_nn))" -ge 1 ] && [ "$((10#$_nn))" -le 255 ]; then
-                            _nn=$((10#$_nn))
-                            case "$_nn" in
-                                1)  _n1=$((1 - _n1)) ;;
-                                3)  _n3=$((1 - _n3)) ;;
-                                7)  _n7=$((1 - _n7)) ;;
-                                8)  _n8=$((1 - _n8)) ;;
-                                20) _n20=$((1 - _n20)) ;;
-                                28) _n28=$((1 - _n28)) ;;
-                                78) _n78=$((1 - _n78)) ;;
-                                *)  _extra_nr=$(_toggle_extra_band "$_extra_nr" "$_nn") ;;
-                            esac
-                        else
-                            printf '\033[0;33m  Ignored invalid 5G band: %s\033[0m\n' "$_item5" >&2
-                        fi
-                        ;;
-                    *)
-                        printf '\033[0;33m  Unknown option: %s (use 1-7, a, n, or n<num>)\033[0m\n' "$_item5" >&2
-                        ;;
-                esac
-            done
-        done
-
-        CUSTOM_LTE=$(_build_lte_str)
-        local _nr_final
-        _nr_final=$(_build_nr_str)
-        CUSTOM_NR5G_SA="$_nr_final"
-        CUSTOM_NR5G_NSA="$_nr_final"
-
-        if [ -n "$_nr_final" ]; then
-            local _same_sa=""
-            read_tty _same_sa $'\n  Use same 5G bands ('"$_nr_final"') for both 5G SA and 5G NSA? [Y/n]: ' || return 1
-            case "${_same_sa:-Y}" in
-                [Nn]*)
-                    local _sa_in="" _nsa_in=""
-                    read_tty _sa_in  "  Enter 5G SA bands (comma-separated, e.g. 1,78 or empty for none): " || return 1
-                    read_tty _nsa_in "  Enter 5G NSA bands (comma-separated, e.g. 1,28,78 or empty for none): " || return 1
-                    if ! CUSTOM_NR5G_SA=$(normalize_band_list "$_sa_in"); then
-                        printf '\033[0;33m  Invalid 5G SA band list — cleared.\033[0m\n' >&2
-                        CUSTOM_NR5G_SA=""
-                    fi
-                    if ! CUSTOM_NR5G_NSA=$(normalize_band_list "$_nsa_in"); then
-                        printf '\033[0;33m  Invalid 5G NSA band list — cleared.\033[0m\n' >&2
-                        CUSTOM_NR5G_NSA=""
-                    fi
-                    ;;
-                *) ;;
-            esac
+            _preset_nums=(1 3 7 8 20 28 78)
+            _preset_freqs=("2100 MHz" "1800 MHz" "2600 MHz" " 900 MHz" " 800 MHz" " 700 MHz" "3600 MHz")
+            _preset_descs=(
+                "Mid-band 5G NR"
+                "Mid-band 5G NR / DSS"
+                "High-band 5G NR capacity"
+                "Low-band coverage"
+                "Low-band coverage"
+                "Low-band, long range & strong uplink"
+                "High-band C-Band, fastest if available"
+            )
         fi
 
-        resolve_band_config
+        local _preset_csv
+        _preset_csv=$(IFS=','; printf '%s' "${_preset_nums[*]}")
 
-        printf '\n\033[1m  Band Selection Summary:\033[0m\n' >&2
-        printf '    Radio mode:     %s\n' "$REQUIRED_MODE" >&2
-        printf '    LTE bands:      %s\n' "$LTE_REQUIRED" >&2
-        printf '    5G SA bands:    %s\n' "${NR5G_SA_REQUIRED:-(none)}" >&2
-        printf '    5G NSA bands:   %s\n' "${NR5G_NSA_REQUIRED:-(none)}" >&2
+        # Collect any initial non-preset bands so they stay visible in the Custom section
+        local _custom_csv="" _tok
+        if [ -n "$_active" ]; then
+            local -a _init_arr=()
+            IFS=',' read -ra _init_arr <<< "$_active"
+            for _tok in "${_init_arr[@]}"; do
+                [ -n "$_tok" ] || continue
+                if ! _bb_csv_has "$_preset_csv" "$_tok"; then
+                    _custom_csv=$(_bb_csv_add "$_custom_csv" "$_tok")
+                fi
+            done
+        fi
 
-        local _ok_custom=""
-        read_tty _ok_custom $'\n  Confirm this band selection? [Y/n]: ' || return 1
-        case "${_ok_custom:-Y}" in
-            [Yy]*) return 0 ;;
-            *) ;;
+        local _msg="" _msg_color=""
+        while true; do
+            local -a _custom_arr=()
+            if [ -n "$_custom_csv" ]; then
+                IFS=',' read -ra _custom_arr <<< "$_custom_csv"
+            fi
+            local _total_items=$(( ${#_preset_nums[@]} + ${#_custom_arr[@]} ))
+
+            [ -t 2 ] && clear >&2 2>/dev/null || true
+            printf '%b' "$_C" >&2
+            printf '╔══════════════════════════════════════════════════════════════════════════╗\n' >&2
+            _bb_box_center "$_title"
+            printf '╠══════════════════════════════════════════════════════════════════════════╣\n' >&2
+            printf '%b' "$_NC" >&2
+            printf '  %s\n\n' "$_subtitle" >&2
+
+            printf '  %bCommon %s Bands:%b\n' "$_BOLD" "$_band_label" "$_NC" >&2
+            local _i _num _bname
+            for _i in "${!_preset_nums[@]}"; do
+                _num="${_preset_nums[$_i]}"
+                _bname="${_prefix}${_num}"
+                if _bb_csv_has "$_active" "$_num"; then
+                    printf '    %b[✓]%b %2d) %b%-4s%b  %s   %s\n' \
+                        "$_G" "$_NC" "$((_i + 1))" "$_W" "$_bname" "$_NC" "${_preset_freqs[$_i]}" "${_preset_descs[$_i]}" >&2
+                else
+                    printf '    %b[ ]%b %2d) %b%-4s  %s   %s%b\n' \
+                        "$_DIM" "$_NC" "$((_i + 1))" "$_DIM" "$_bname" "${_preset_freqs[$_i]}" "${_preset_descs[$_i]}" "$_NC" >&2
+                fi
+            done
+
+            printf '\n  %bCustom %s Bands:%b\n' "$_BOLD" "$_band_label" "$_NC" >&2
+            if [ "${#_custom_arr[@]}" -eq 0 ]; then
+                printf '    %b(none — press '\''+'\'' to add, or enter e.g. %s)%b\n' "$_DIM" "$_example" "$_NC" >&2
+            else
+                local _idx
+                for _i in "${!_custom_arr[@]}"; do
+                    _num="${_custom_arr[$_i]}"
+                    _idx=$(( ${#_preset_nums[@]} + _i + 1 ))
+                    _bname="${_prefix}${_num}"
+                    if _bb_csv_has "$_active" "$_num"; then
+                        printf '    %b[✓]%b %2d) %b%-4s%b  Custom band\n' \
+                            "$_G" "$_NC" "$_idx" "$_W" "$_bname" "$_NC" >&2
+                    else
+                        printf '    %b[ ]%b %2d) %b%-4s  Custom band%b\n' \
+                            "$_DIM" "$_NC" "$_idx" "$_DIM" "$_bname" "$_NC" >&2
+                    fi
+                done
+            fi
+
+            if [ -n "$_msg" ]; then
+                printf '\n  %b%s%b\n' "$_msg_color" "$_msg" "$_NC" >&2
+            else
+                printf '\n' >&2
+            fi
+
+            local _cnt _fmt_active _active_lbl
+            _cnt=$(_bb_csv_count "$_active")
+            _active_lbl="LTE"
+            [ "$_kind" = "nr" ] && _active_lbl="5G"
+            if [ -n "$_active" ]; then
+                _fmt_active=$(format_band_list "$_active" "$_prefix" ", ")
+                printf '  %bActive %s (%d):%b %b%s%b\n' "$_W" "$_active_lbl" "$_cnt" "$_NC" "$_C" "$_fmt_active" "$_NC" >&2
+            else
+                printf '  %bActive %s (0):%b %b(none — %s)%b\n' "$_W" "$_active_lbl" "$_NC" "$_Y" "$_empty_hint" "$_NC" >&2
+            fi
+
+            printf '%b' "$_C" >&2
+            printf '╠══════════════════════════════════════════════════════════════════════════╣\n' >&2
+            printf '%b' "$_NC" >&2
+            printf '  %b[1-%d]%b Toggle   %b[+]%b Add custom band   %b[a]%b All   %b[x]%b %s\n' \
+                "$_W" "$_total_items" "$_NC" "$_W" "$_NC" "$_W" "$_NC" "$_W" "$_NC" "$_clear_lbl" >&2
+            if [ -n "$_back_lbl" ]; then
+                printf '  %b[Enter]%b %s   %b[<]%b %s   %b[q]%b Cancel\n' \
+                    "$_W" "$_NC" "$_next_lbl" "$_W" "$_NC" "$_back_lbl" "$_W" "$_NC" >&2
+            else
+                printf '  %b[Enter]%b %s   %b[q]%b Cancel\n' \
+                    "$_W" "$_NC" "$_next_lbl" "$_W" "$_NC" >&2
+            fi
+            printf '%b' "$_C" >&2
+            printf '╚══════════════════════════════════════════════════════════════════════════╝\n' >&2
+            printf '%b' "$_NC" >&2
+
+            local _prompt
+            if [ -n "$_back_lbl" ]; then
+                _prompt="  Action [1-${_total_items}, ${_prefix}<num>, +, a, x, Enter, <, q]: "
+            else
+                _prompt="  Action [1-${_total_items}, ${_prefix}<num>, +, a, x, Enter, q]: "
+            fi
+
+            local _in=""
+            printf '\n' >&2
+            if ! read_tty _in "$_prompt"; then
+                printf '\n' >&2
+                return 2
+            fi
+
+            _msg=""
+            _msg_color=""
+
+            local _trimmed
+            _trimmed=$(printf '%s' "$_in" | sed 's/^[[:space:]]*//;s/[[:space:]]*$//')
+            if [ -z "$_trimmed" ]; then
+                if [ "$_req_nonempty" -eq 1 ] && [ -z "$_active" ]; then
+                    _msg="✗ At least one LTE band must be selected."
+                    _msg_color="$_R"
+                    continue
+                fi
+                printf -v "$_out_var" '%s' "$_active"
+                return 0
+            fi
+
+            local _lower_whole
+            _lower_whole=$(printf '%s' "$_trimmed" | tr '[:upper:]' '[:lower:]')
+            case "$_lower_whole" in
+                q|quit|cancel)
+                    return 2
+                    ;;
+                "<"|back)
+                    if [ -n "$_back_lbl" ]; then
+                        printf -v "$_out_var" '%s' "$_active"
+                        return 3
+                    fi
+                    ;;
+            esac
+
+            # Guided custom band addition when user enters '+' (or '+ 38,40')
+            local _add_input="" _do_add=0
+            if [ "$_trimmed" = "+" ] || [ "$_lower_whole" = "add" ] || [ "$_lower_whole" = "c" ]; then
+                _do_add=1
+                local _ex_nums="38 or B38, B40"
+                [ "$_kind" = "nr" ] && _ex_nums="41 or n41, n77"
+                if ! read_tty _add_input "  Add custom ${_band_label} band(s) (e.g. ${_ex_nums} — Enter to cancel): "; then
+                    printf '\n' >&2
+                    return 2
+                fi
+            elif [[ "$_trimmed" == +* ]]; then
+                _do_add=1
+                _add_input="${_trimmed#+}"
+            fi
+
+            if [ "$_do_add" -eq 1 ]; then
+                local _add_norm
+                _add_norm=$(printf '%s' "$_add_input" | tr '[:upper:]' '[:lower:]' | tr ',' ' ')
+                if [ -z "$(printf '%s' "$_add_norm" | tr -d '[:space:]')" ]; then
+                    continue
+                fi
+                local -a _add_tokens=()
+                local _at _anum _added_custom="" _enabled_preset="" _bad_add=""
+                IFS=$' \t' read -ra _add_tokens <<< "$_add_norm"
+                for _at in "${_add_tokens[@]}"; do
+                    [ -n "$_at" ] || continue
+                    # Strip optional B/n prefix matching the current radio type
+                    if [ "$_kind" = "lte" ]; then
+                        _anum="${_at#b}"
+                    else
+                        _anum="${_at#n}"
+                    fi
+                    if [[ "$_anum" =~ ^[0-9]{1,3}$ ]] && [ "$((10#$_anum))" -ge 1 ] && [ "$((10#$_anum))" -le 255 ]; then
+                        _anum=$((10#$_anum))
+                        _active=$(_bb_csv_add "$_active" "$_anum")
+                        if _bb_csv_has "$_preset_csv" "$_anum"; then
+                            _enabled_preset=$(_bb_csv_add "$_enabled_preset" "$_anum")
+                        else
+                            _custom_csv=$(_bb_csv_add "$_custom_csv" "$_anum")
+                            _added_custom=$(_bb_csv_add "$_added_custom" "$_anum")
+                        fi
+                    else
+                        _bad_add="${_bad_add:+$_bad_add, }$_at"
+                    fi
+                done
+                local -a _parts=()
+                if [ -n "$_added_custom" ]; then
+                    _parts+=("Added: $(format_band_list "$_added_custom" "$_prefix" ", ")")
+                fi
+                if [ -n "$_enabled_preset" ]; then
+                    _parts+=("Enabled preset: $(format_band_list "$_enabled_preset" "$_prefix" ", ")")
+                fi
+                if [ -n "$_bad_add" ]; then
+                    _parts+=("Ignored invalid (allowed 1-255): $_bad_add")
+                    _msg_color="$_Y"
+                else
+                    _msg_color="$_G"
+                fi
+                if [ "${#_parts[@]}" -gt 0 ]; then
+                    local _joined="" _p
+                    for _p in "${_parts[@]}"; do
+                        _joined="${_joined:+$_joined · }$_p"
+                    done
+                    if [ -n "$_bad_add" ]; then
+                        _msg="⚠ $_joined"
+                    else
+                        _msg="✓ $_joined"
+                    fi
+                fi
+                continue
+            fi
+
+            # Standard multi-token toggle / command parsing
+            local _norm_in
+            _norm_in=$(printf '%s' "$_trimmed" | tr '[:upper:]' '[:lower:]' | tr ',' ' ')
+            if [ -z "$(printf '%s' "$_norm_in" | tr -d '[:space:]')" ]; then
+                continue
+            fi
+            local -a _items=()
+            local _item _warn_msgs="" _info_added=""
+            IFS=$' \t' read -ra _items <<< "$_norm_in"
+            for _item in "${_items[@]}"; do
+                [ -n "$_item" ] || continue
+                if [[ "$_item" =~ ^[0-9]{1,3}$ ]]; then
+                    local _nidx=$((10#$_item))
+                    if [ "$_nidx" -ge 1 ] && [ "$_nidx" -le "${#_preset_nums[@]}" ]; then
+                        local _pnum="${_preset_nums[$((_nidx - 1))]}"
+                        _active=$(_bb_csv_toggle "$_active" "$_pnum")
+                    elif [ "$_nidx" -gt "${#_preset_nums[@]}" ] && [ "$_nidx" -le "$_total_items" ]; then
+                        local _cnum="${_custom_arr[$((_nidx - ${#_preset_nums[@]} - 1))]}"
+                        _active=$(_bb_csv_toggle "$_active" "$_cnum")
+                    elif [ "$_nidx" -ge 1 ] && [ "$_nidx" -le 255 ]; then
+                        _warn_msgs="${_warn_msgs:+$_warn_msgs · }Use '+' or '${_prefix}${_nidx}' to add band ${_prefix}${_nidx}"
+                    else
+                        _warn_msgs="${_warn_msgs:+$_warn_msgs · }Invalid choice: $_item"
+                    fi
+                    continue
+                fi
+
+                case "$_item" in
+                    a|all)
+                        _active="$_preset_csv"
+                        if [ -n "$_custom_csv" ]; then
+                            _active=$(_bb_csv_add "$_active" "$_custom_csv")
+                        fi
+                        ;;
+                    x|clear|none)
+                        _active=""
+                        ;;
+                    *)
+                        local _matched_band=0 _bnum=""
+                        if [ "$_kind" = "lte" ] && [[ "$_item" == b[0-9]* ]]; then
+                            _bnum="${_item#b}"
+                            _matched_band=1
+                        elif [ "$_kind" = "nr" ] && [[ "$_item" == n[0-9]* ]]; then
+                            _bnum="${_item#n}"
+                            _matched_band=1
+                        fi
+                        if [ "$_matched_band" -eq 1 ]; then
+                            if [[ "$_bnum" =~ ^[0-9]{1,3}$ ]] && [ "$((10#$_bnum))" -ge 1 ] && [ "$((10#$_bnum))" -le 255 ]; then
+                                _bnum=$((10#$_bnum))
+                                if _bb_csv_has "$_preset_csv" "$_bnum"; then
+                                    _active=$(_bb_csv_toggle "$_active" "$_bnum")
+                                elif _bb_csv_has "$_custom_csv" "$_bnum"; then
+                                    _active=$(_bb_csv_toggle "$_active" "$_bnum")
+                                else
+                                    _custom_csv=$(_bb_csv_add "$_custom_csv" "$_bnum")
+                                    _active=$(_bb_csv_add "$_active" "$_bnum")
+                                    _info_added=$(_bb_csv_add "$_info_added" "$_bnum")
+                                fi
+                            else
+                                _warn_msgs="${_warn_msgs:+$_warn_msgs · }Invalid band: $_item (allowed 1-255)"
+                            fi
+                        else
+                            _warn_msgs="${_warn_msgs:+$_warn_msgs · }Unknown option: $_item"
+                        fi
+                        ;;
+                esac
+            done
+
+            if [ -n "$_warn_msgs" ]; then
+                _msg="⚠ $_warn_msgs"
+                _msg_color="$_Y"
+            elif [ -n "$_info_added" ]; then
+                _msg="✓ Added: $(format_band_list "$_info_added" "$_prefix" ", ")"
+                _msg_color="$_G"
+            fi
+        done
+    }
+
+    local _step="lte" _sa_back="lte" _rev_msg=""
+    while true; do
+        case "$_step" in
+            lte)
+                local _rc=0
+                local _lte_title="Interactive Band Builder - Step 1/2: LTE"
+                local _lte_next="Next (5G NR)"
+                if [ "$_nr_split" -eq 1 ]; then
+                    _lte_title="Interactive Band Builder - Step 1/3: LTE"
+                    _lte_next="Next (5G SA)"
+                fi
+                _bb_pick_bands \
+                    "lte" \
+                    "$_lte_title" \
+                    "Select allowed 4G/LTE bands (at least one required):" \
+                    "$_lte_next" \
+                    "" \
+                    1 \
+                    "select at least one LTE band" \
+                    "$_lte_bands" \
+                    _lte_bands || _rc=$?
+                if [ "$_rc" -ne 0 ]; then
+                    return 1
+                fi
+                if [ "$_nr_split" -eq 1 ]; then
+                    _sa_back="lte"
+                    _step="sa"
+                else
+                    _step="nr"
+                fi
+                ;;
+            nr)
+                local _rc=0
+                _bb_pick_bands \
+                    "nr" \
+                    "Interactive Band Builder - Step 2/2: 5G NR" \
+                    "Select allowed 5G NR bands (leave empty for 4G/LTE-only mode):" \
+                    "Review" \
+                    "Back to LTE" \
+                    0 \
+                    "4G/LTE-only mode" \
+                    "$_nr_bands" \
+                    _nr_bands || _rc=$?
+                if [ "$_rc" -eq 3 ]; then
+                    _step="lte"
+                    continue
+                elif [ "$_rc" -ne 0 ]; then
+                    return 1
+                fi
+                _sa_bands="$_nr_bands"
+                _nsa_bands="$_nr_bands"
+                _nr_split=0
+                _rev_msg=""
+                _step="review"
+                ;;
+            sa)
+                local _rc=0
+                local _sa_back_lbl="Back to LTE"
+                [ "$_sa_back" = "review" ] && _sa_back_lbl="Back to Review"
+                _bb_pick_bands \
+                    "nr" \
+                    "Interactive Band Builder - Step 2/3: 5G SA" \
+                    "Select allowed 5G SA (Standalone) bands (leave empty for none):" \
+                    "Next (5G NSA)" \
+                    "$_sa_back_lbl" \
+                    0 \
+                    "5G SA disabled" \
+                    "$_sa_bands" \
+                    _sa_bands || _rc=$?
+                if [ "$_rc" -eq 3 ]; then
+                    if [ "$_sa_back" = "review" ]; then
+                        if [ "$_sa_bands" = "$_nsa_bands" ]; then
+                            _nr_split=0
+                            _nr_bands="$_sa_bands"
+                        else
+                            _nr_split=1
+                        fi
+                        _rev_msg=""
+                    fi
+                    _step="$_sa_back"
+                    continue
+                elif [ "$_rc" -ne 0 ]; then
+                    return 1
+                fi
+                _step="nsa"
+                ;;
+            nsa)
+                local _rc=0
+                _bb_pick_bands \
+                    "nr" \
+                    "Interactive Band Builder - Step 3/3: 5G NSA" \
+                    "Select allowed 5G NSA (Non-Standalone) bands (leave empty for none):" \
+                    "Review" \
+                    "Back to 5G SA" \
+                    0 \
+                    "5G NSA disabled" \
+                    "$_nsa_bands" \
+                    _nsa_bands || _rc=$?
+                if [ "$_rc" -eq 3 ]; then
+                    _step="sa"
+                    continue
+                elif [ "$_rc" -ne 0 ]; then
+                    return 1
+                fi
+                if [ "$_sa_bands" = "$_nsa_bands" ]; then
+                    _nr_split=0
+                    _nr_bands="$_sa_bands"
+                else
+                    _nr_split=1
+                fi
+                _rev_msg=""
+                _step="review"
+                ;;
+            review)
+                if [ "$_sa_bands" = "$_nsa_bands" ]; then
+                    _nr_split=0
+                    _nr_bands="$_sa_bands"
+                else
+                    _nr_split=1
+                fi
+                local _rmode _rmode_note _disp_lte _disp_sa _disp_nsa _sa_col _nsa_col
+                if [ -z "$_sa_bands" ] && [ -z "$_nsa_bands" ]; then
+                    _rmode="lte"
+                    _rmode_note="4G/LTE-only mode"
+                else
+                    _rmode="5gnr,lte"
+                    _rmode_note="3G/WCDMA disabled"
+                fi
+                _disp_lte=$(format_band_list "$_lte_bands" "B" ", ")
+                _disp_sa=$(format_band_list "$_sa_bands" "n" ", ")
+                _disp_nsa=$(format_band_list "$_nsa_bands" "n" ", ")
+                _sa_col="$_DIM"
+                _nsa_col="$_DIM"
+                [ -n "$_disp_sa" ] && _sa_col="$_C"
+                [ -n "$_disp_nsa" ] && _nsa_col="$_C"
+
+                [ -t 2 ] && clear >&2 2>/dev/null || true
+                printf '%b' "$_C" >&2
+                printf '╔══════════════════════════════════════════════════════════════════════════╗\n' >&2
+                _bb_box_center "Interactive Band Builder - Review & Confirm"
+                printf '╠══════════════════════════════════════════════════════════════════════════╣\n' >&2
+                printf '%b' "$_NC" >&2
+                printf '  %bRadio mode:%b     %s %b(%s)%b\n' "$_W" "$_NC" "$_rmode" "$_DIM" "$_rmode_note" "$_NC" >&2
+                printf '  %b4G/LTE bands:%b   %b%s%b\n' "$_W" "$_NC" "$_C" "$_disp_lte" "$_NC" >&2
+                printf '  %b5G SA bands:%b    %b%s%b\n' "$_W" "$_NC" "$_sa_col" "${_disp_sa:-(none)}" "$_NC" >&2
+                if [ "$_sa_bands" = "$_nsa_bands" ] && [ -n "$_nsa_bands" ]; then
+                    printf '  %b5G NSA bands:%b   %b%s%b  %b(same as SA)%b\n' "$_W" "$_NC" "$_C" "$_disp_nsa" "$_NC" "$_DIM" "$_NC" >&2
+                else
+                    printf '  %b5G NSA bands:%b   %b%s%b\n' "$_W" "$_NC" "$_nsa_col" "${_disp_nsa:-(none)}" "$_NC" >&2
+                fi
+                if [ -n "$_rev_msg" ]; then
+                    printf '\n  %b%s%b\n' "$_Y" "$_rev_msg" "$_NC" >&2
+                fi
+                printf '%b' "$_C" >&2
+                printf '╠══════════════════════════════════════════════════════════════════════════╣\n' >&2
+                printf '%b' "$_NC" >&2
+                printf '  %b[Enter / y]%b Save configuration\n' "$_G" "$_NC" >&2
+                if [ "$_nr_split" -eq 0 ]; then
+                    printf '  %b[s]%b Configure 5G SA & NSA separately\n' "$_W" "$_NC" >&2
+                    printf '  %b[1]%b Edit LTE bands   %b[2]%b Edit 5G bands   %b[q]%b Cancel\n' \
+                        "$_W" "$_NC" "$_W" "$_NC" "$_W" "$_NC" >&2
+                else
+                    printf '  %b[1]%b Edit LTE   %b[2]%b Edit 5G SA   %b[3]%b Edit 5G NSA   %b[q]%b Cancel\n' \
+                        "$_W" "$_NC" "$_W" "$_NC" "$_W" "$_NC" "$_W" "$_NC" >&2
+                fi
+                printf '%b' "$_C" >&2
+                printf '╚══════════════════════════════════════════════════════════════════════════╝\n' >&2
+                printf '%b' "$_NC" >&2
+
+                local _rev_prompt _rev_in=""
+                if [ "$_nr_split" -eq 0 ]; then
+                    _rev_prompt="  Confirm [Enter/y, s, 1, 2, q]: "
+                else
+                    _rev_prompt="  Confirm [Enter/y, 1, 2, 3, q]: "
+                fi
+                printf '\n' >&2
+                if ! read_tty _rev_in "$_rev_prompt"; then
+                    printf '\n' >&2
+                    return 1
+                fi
+                _rev_msg=""
+                _rev_in=$(printf '%s' "$_rev_in" | tr '[:upper:]' '[:lower:]' | tr -d '[:space:]')
+                case "$_rev_in" in
+                    ""|y|yes)
+                        CUSTOM_LTE="$_lte_bands"
+                        CUSTOM_NR5G_SA="$_sa_bands"
+                        CUSTOM_NR5G_NSA="$_nsa_bands"
+                        resolve_band_config || return 1
+                        return 0
+                        ;;
+                    1)
+                        _step="lte"
+                        ;;
+                    2)
+                        if [ "$_nr_split" -eq 0 ]; then
+                            _step="nr"
+                        else
+                            _sa_back="review"
+                            _step="sa"
+                        fi
+                        ;;
+                    3)
+                        if [ "$_nr_split" -eq 1 ]; then
+                            _step="nsa"
+                        else
+                            _rev_msg="⚠ Unknown option: $_rev_in"
+                        fi
+                        ;;
+                    s)
+                        _sa_back="review"
+                        _nr_split=1
+                        _step="sa"
+                        ;;
+                    q|quit|cancel|n|no)
+                        return 1
+                        ;;
+                    *)
+                        _rev_msg="⚠ Unknown option: $_rev_in"
+                        ;;
+                esac
+                ;;
         esac
     done
 }

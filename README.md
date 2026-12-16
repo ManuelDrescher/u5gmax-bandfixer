@@ -102,7 +102,7 @@ Or invoke any action directly via CLI:
 The **Interactive Band Builder** works as an **allowlist** — the U5G-Max will only connect to bands that are enabled (`[✓]`).
 
 - **Disable unwanted bands to force faster ones:** To make the U5G-Max switch to a faster band (e.g. `n1` or `n78`), you must **explicitly disable (uncheck) the band(s) you do not want** in the Interactive Band Builder.
-- **Manual bands & 4G-only mode:** Toggle any preset band (`1–7`), enter or toggle any additional band manually via `b` / `n`, disable all 5G bands (`n`) for pure 4G/LTE-only mode, or configure separate 5G SA and 5G NSA lists.
+- **Manual bands & 4G-only mode:** Toggle any preset or custom band by number (`1–7`, `8+`), press `+` (or type `B<num>` / `n<num>` directly) to add custom bands, press `x` in the 5G step for pure 4G/LTE-only mode, or press `s` on the review screen to configure separate 5G SA and 5G NSA lists.
 
 > [!TIP]
 > **Choosing the right bands:** Check which bands your local tower actually provides first (e.g. via [CellMapper](https://www.cellmapper.net/)). Some trial and error may be needed — for example, if your tower only provides `n28` and `n1` on 5G (no `n78`), explicitly disabling the unavailable `n78` band via the **Interactive Band Builder** in addition to `n28` can still help the U5G-Max negotiate better carrier aggregation. Note that I am not a senior cellular engineer and have no insight into the modem's internal logic when bands are changed manually.
