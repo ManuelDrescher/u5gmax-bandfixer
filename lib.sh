@@ -927,7 +927,7 @@ prompt_band_builder() {
             _trimmed=$(printf '%s' "$_in" | sed 's/^[[:space:]]*//;s/[[:space:]]*$//')
             if [ -z "$_trimmed" ]; then
                 if [ "$_req_nonempty" -eq 1 ] && [ -z "$_active" ]; then
-                    _msg="✗ At least one LTE band must be selected."
+                    _msg="✗ Select at least one LTE band (required for 5G NSA & SA fallback)."
                     _msg_color="$_R"
                     continue
                 fi
@@ -1113,7 +1113,7 @@ prompt_band_builder() {
                 _bb_pick_bands \
                     "lte" \
                     "$_lte_title" \
-                    "Select allowed 4G/LTE bands (at least one required):" \
+                    "Select 4G/LTE bands (at least 1 required for 5G NSA & SA fallback):" \
                     "$_lte_next" \
                     "" \
                     1 \
