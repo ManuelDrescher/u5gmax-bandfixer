@@ -150,10 +150,11 @@ How quickly bands are re-applied once the hardware is back online. **Please keep
 
 - **Key-based SSH:** Dedicated `ed25519` key (`chmod 600`) with `IdentitiesOnly=yes`, `StrictHostKeyChecking=yes`, and a local `known_hosts` file.
 - **Protected config:** Atomic `mktemp` writes inside a `chmod 700` directory, single-quoted values, `chmod 600` (root-only). ICCID is cached separately in `iccid_cache.txt`.
-- **Verified self-healing:** Re-verifies the target IP against the local UniFi DB before ever sending the controller SSH password via `sshpass` (stored briefly in a `chmod 600` file in RAM under `/run/u5gmax-bandfixer`, never on flash or CLI args).
+- **Verified self-healing:** Re-verifies the target IP against the local UniFi DB before ever sending the controller SSH password via `sshpass` (read from a `chmod 600` temp file, never passed as CLI args).
 - **Strict validation & verified downloads:** IPs, usernames, bands, and ICCIDs are strictly validated; logs strip control characters; remote scripts require `curl -fsSL` and pass `bash -n` before replacing local files.
 - **Read-only local DB access:** Queries PostgreSQL over the local Unix socket (`/run/postgresql`) as the `postgres` user with strict connect/statement timeouts (10 s / 15 s) and `SELECT`-only statements — the UniFi database is never modified.
 - **Local operation:** Background enforcement is 100% local. Outbound traffic only occurs during remote installation, manual `u5gmax-bandfixer update`, a single GitHub `HEAD` release check when opening the interactive menu, or installing missing `sshpass` via `apt-get`.
+- **Flash-friendly RAM storage:** Temporary runtime I/O stays in RAM (`/run/u5gmax-bandfixer`, `tmpfs`, `chmod 700`) — `/data/` is only written for persistent config, keys, and rotated logs.
 
 </details>
 
