@@ -3,7 +3,7 @@
 > Ubiquiti occasionally changes things, and I neither can nor want to have to deal with a multitude of different ways of functioning (such as the transition from MongoDB to PostgreSQL).
 >
 > I actively use `u5gmax-bandfixer` myself, so if any issues arise after an update, I have a strong personal interest in fixing them quickly.
-<p align="center"><img src="assets/menu.gif" alt="u5gmax-bandfixer interactive menu" width="400"></p>
+<p align="center"><img src="assets/menu.gif" alt="u5gmax-bandfixer interactive menu" width="600"></p>
 <p align="center">
   <img src="assets/n28_lock.png" alt="4G/LTE with 5G n28" width="400"><br>
   <sub><b>4G/LTE with 5G n28 (even though n1 is available, U5G stays stuck on n28)</b></sub>
