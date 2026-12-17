@@ -105,7 +105,7 @@ Or invoke any action directly via CLI:
 
 The **Interactive Band Builder** works as an **allowlist** — the U5G-Max will only connect to bands that are enabled (`[✓]`).
 
-- **Disable unwanted bands to force faster ones:** To make the U5G-Max switch to a faster band (e.g. `n1` or `n78`), you must **explicitly disable (uncheck) the band(s) you do not want** in the Interactive Band Builder.
+- **Disable unwanted or restricted bands:** To make the U5G-Max switch to a faster band (e.g. `n1` or `n78`) or meet a Fixed Wireless Access (FWA) provider's band requirements, you must **explicitly disable (uncheck) the band(s) you want excluded** in the Interactive Band Builder.
 - **Manual bands & 4G-only mode:** Toggle any preset or custom band by number (`1–7`, `8+`), press `+` (or type `B<num>` / `n<num>` directly) to add custom bands, press `x` in the 5G step for pure 4G/LTE-only mode, or press `s` on the review screen to configure separate 5G SA and 5G NSA lists.
 
 > [!TIP]
