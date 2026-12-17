@@ -27,7 +27,7 @@ Manual `uiwwand-ctl` changes don't stick because:
 - **Silent controller resets:** Provisioning/reconfiguration resets radio preferences back to all bands.
 - **Ephemeral modem storage (`tmpfs`):** Every modem reboot wipes SSH keys, host keys, and manual band settings.
 
-`u5gmax-bandfixer` runs persistently from `/data/u5gmax-bandfixer/` on your UCG/UDM and enforces your allowed band list. So **disabling** unwanted and slower frequency bands, the modem is forced to use faster frequency bands **(provided that the bands are available on the cell tower and the signal strength is sufficient)**. It also checks compliance, self-heals SSH keys and band configurations automatically.
+`u5gmax-bandfixer` runs persistently from `/data/u5gmax-bandfixer/` on your UCG/UDM and enforces your allowed band list. By **disabling** unwanted, slower, or carrier-restricted frequency bands, you can keep the modem compliant with ISP requirements or force it onto faster frequencies **(provided that the bands are available on the cell tower and the signal strength is sufficient)**. It also checks compliance and self-heals SSH keys and band configurations automatically.
 
 <details>
 <summary><b>4G/5G DSS Shutdown → 5G migration (in applicable regions)</b></summary>
@@ -37,6 +37,10 @@ Manual `uiwwand-ctl` changes don't stick because:
 If your carrier shuts down 4G/5G DSS on a frequency and migrates it to a dedicated 5G band (e.g., 4G/LTE `B1` → 5G `n1`, as with Deutsche Telekom), that 4G/LTE band is no longer available at migrated sites. If your U5G-Max previously aggregated that 4G/LTE band while stuck on a low-band 5G frequency like `n28` for example, it could lose an entire frequency band — and because it stays stucked, it cannot use the migrated 5G band either, resulting in a noticeable drop in bandwidth. Excluding this low-band 5G frequency with this tool lets the modem switch to the migrated 5G band (provided it is received with sufficient signal strength at your location).
 
 </details>
+
+### Fixed Wireless Access (FWA)
+
+Many **Fixed Wireless Access (FWA)** providers enforce strict technical requirements for customer equipment, specifying precisely which frequency bands must stay active and which must remain permanently disabled. Keeping a U5G-Max compliant with these ISP specifications requires persistent band control.
 
 ---
 
