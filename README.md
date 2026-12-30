@@ -18,6 +18,8 @@
 **Persistent 4G-LTE/5G band enforcement for the UniFi U5G-Max modem, managed automatically from your UCG/UDM.**  
 Works natively with UniFi Network (**PostgreSQL**).
 
+> Based on [u5gmax-bandfix](https://github.com/royrijpma/u5gmax-bandfix) by [royrijpma](https://github.com/royrijpma) ([MIT](LICENSE)).
+
 ## Why This Exists
 
 On many 5G networks, long-range bands (e.g. **`n28`**) penetrates walls better than higher-capacity mid-band frequencies, so the U5G-Max often locks onto long-range bands and stays stuck there — even when faster 5G bands (e.g. **`n78`**, **`n1`**) are available. Depending on your location, full 4G/LTE carrier aggregation (combining multiple bands) can also deliver significantly more bandwidth than staying stuck on a slower low-band 5G frequency.
@@ -181,6 +183,7 @@ Run `u5gmax-bandfixer uninstall` (or `bash /data/u5gmax-bandfixer/uninstall.sh`)
 
 ---
 
-## Disclaimer
+## License & Disclaimer
 
-* Not affiliated with Ubiquiti Inc. or any mobile carrier. Use at your own risk. Originally inspired by [u5gmax-bandfix](https://github.com/royrijpma/u5gmax-bandfix).
+* Licensed under the [MIT License](LICENSE). Based on [u5gmax-bandfix](https://github.com/royrijpma/u5gmax-bandfix) by royrijpma.
+* Not affiliated with Ubiquiti Inc. or any mobile carrier. Use at your own risk.

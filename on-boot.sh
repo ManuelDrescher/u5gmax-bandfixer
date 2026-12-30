@@ -1,5 +1,7 @@
 #!/bin/bash
 # on-boot.sh — Boot-time persistence & immediate band enforcement after gateway reboot
+# Based on u5gmax-bandfix by royrijpma (https://github.com/royrijpma/u5gmax-bandfix)
+# Licensed under the MIT License — see LICENSE for details.
 
 set -euo pipefail
 exec </dev/null

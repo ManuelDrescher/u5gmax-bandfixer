@@ -1,5 +1,7 @@
 #!/bin/bash
 # uninstall.sh — Completely remove u5gmax-bandfixer from the Cloud Gateway
+# Based on u5gmax-bandfix by royrijpma (https://github.com/royrijpma/u5gmax-bandfix)
+# Licensed under the MIT License — see LICENSE for details.
 
 set -euo pipefail
 
@@ -96,12 +98,12 @@ if [ -f "$ON_BOOT_HOOK" ]; then
     rm -f -- "$ON_BOOT_HOOK"
     echo "Removed on-boot hook: $ON_BOOT_HOOK"
 fi
-if [ -d "$DATA_DIR" ]; then
+if [ -n "${DATA_DIR:-}" ] && [ "$DATA_DIR" != "/" ] && [ -d "$DATA_DIR" ]; then
     rm -rf -- "${DATA_DIR:?}"
     echo "Removed data directory: $DATA_DIR"
 fi
-if [ -d "/run/${APP_NAME}" ]; then
-    rm -rf -- "/run/${APP_NAME}"
+if [ -n "${APP_NAME:-}" ] && [[ "$APP_NAME" != */* ]] && [ "$APP_NAME" != "." ] && [ "$APP_NAME" != ".." ] && [ -d "/run/${APP_NAME}" ]; then
+    rm -rf -- "/run/${APP_NAME:?}"
 fi
 
 echo ""

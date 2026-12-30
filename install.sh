@@ -1,5 +1,7 @@
 #!/bin/bash
 # u5gmax-bandfixer installer
+# Based on u5gmax-bandfix by royrijpma (https://github.com/royrijpma/u5gmax-bandfix)
+# Licensed under the MIT License — see LICENSE for details.
 # Run directly from your UniFi Cloud Gateway shell:
 #   curl -fsSL https://raw.githubusercontent.com/ManuelDrescher/u5gmax-bandfixer/main/install.sh | bash
 # Or locally from a cloned repository:

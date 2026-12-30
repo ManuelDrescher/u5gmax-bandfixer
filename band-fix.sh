@@ -1,5 +1,7 @@
 #!/bin/bash
 # band-fix.sh — Enforce configured LTE/NR5G bands on UniFi U5G-Max from Cloud Gateway
+# Based on u5gmax-bandfix by royrijpma (https://github.com/royrijpma/u5gmax-bandfix)
+# Licensed under the MIT License — see LICENSE for details.
 
 set -euo pipefail
 exec </dev/null

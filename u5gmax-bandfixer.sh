@@ -1,5 +1,7 @@
 #!/bin/bash
 # u5gmax-bandfixer — Interactive CLI for managing LTE/5G bands on UniFi U5G-Max
+# Based on u5gmax-bandfix by royrijpma (https://github.com/royrijpma/u5gmax-bandfix)
+# Licensed under the MIT License — see LICENSE for details.
 # Installed to /usr/local/sbin/u5gmax-bandfixer
 
 set -euo pipefail

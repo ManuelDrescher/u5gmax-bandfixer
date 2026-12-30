@@ -1,5 +1,7 @@
 #!/bin/bash
 # lib.sh — Shared helpers for u5gmax-bandfixer (PostgreSQL)
+# Includes helpers adapted from u5gmax-bandfix by royrijpma (https://github.com/royrijpma/u5gmax-bandfix)
+# Licensed under the MIT License — see LICENSE for details.
 
 APP_NAME="u5gmax-bandfixer"
 REPO_OWNER="ManuelDrescher"
